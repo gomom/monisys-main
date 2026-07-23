@@ -264,6 +264,9 @@ export type Database = {
           ip_address: string | null
           last_seen: string | null
           os: string | null
+          registered_at: string
+          registered_by: string | null
+          registration_source: string
           status: string
           user_id: string | null
           username: string | null
@@ -278,6 +281,9 @@ export type Database = {
           ip_address?: string | null
           last_seen?: string | null
           os?: string | null
+          registered_at?: string
+          registered_by?: string | null
+          registration_source?: string
           status?: string
           user_id?: string | null
           username?: string | null
@@ -292,6 +298,9 @@ export type Database = {
           ip_address?: string | null
           last_seen?: string | null
           os?: string | null
+          registered_at?: string
+          registered_by?: string | null
+          registration_source?: string
           status?: string
           user_id?: string | null
           username?: string | null

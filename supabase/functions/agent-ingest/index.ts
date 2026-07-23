@@ -111,9 +111,11 @@ Deno.serve(async (req) => {
     const passiveTypes = new Set(["idle", "screensaver", "heartbeat", "lock", "sleep"]);
     const allPassive = events.every((e) => passiveTypes.has(e.type));
 
-    // Independent reads: existing open session (only needs device_id) and, if not supplied,
-    // the fallback company_id. Neither depends on the other — run them concurrently.
-    const [{ data: existingSession }, companyLookup] = await Promise.all([
+    // Independent reads: existing open session and the existing device row (if any) —
+    // neither depends on the other, and the device row tells us whether this device_id
+    // was already registered (manually pre-added or from a prior check-in) so we don't
+    // need to guess a company for it below. Run them concurrently.
+    const [{ data: existingSession }, { data: existingDevice }] = await Promise.all([
       supabase
         .from("sessions")
         .select("id, login_time, status, idle_time_seconds")
@@ -123,30 +125,42 @@ Deno.serve(async (req) => {
         .order("login_time", { ascending: false })
         .limit(1)
         .maybeSingle(),
-      company_id
-        ? Promise.resolve({ data: null })
-        : supabase.from("companies").select("id").limit(1).single(),
+      supabase.from("devices").select("company_id, registration_source").eq("device_id", device_id).maybeSingle(),
     ]);
 
-    if (!company_id && (companyLookup as { data: { id: string } | null }).data?.id) {
-      company_id = (companyLookup as { data: { id: string } | null }).data!.id;
+    // Resolve company_id: prefer what the agent's config explicitly sent, then fall back
+    // to whatever company this device_id is already registered under (so a payload that
+    // omits company_id can never silently move an existing/pre-registered device to a
+    // different company) — only pick an arbitrary company as a last resort for a device
+    // that has genuinely never been seen before.
+    if (!company_id) {
+      if (existingDevice?.company_id) {
+        company_id = existingDevice.company_id;
+      } else {
+        const { data: fallbackCompany } = await supabase.from("companies").select("id").limit(1).single();
+        if (fallbackCompany?.id) company_id = fallbackCompany.id;
+      }
     }
+
+    const deviceRow = {
+      device_id,
+      username,
+      company_id: company_id || null,
+      os: os || null,
+      agent_version: agent_version || null,
+      ip_address: ip_address || null,
+      status: "online",
+      last_seen: new Date().toISOString(),
+    };
+    // Update an existing (manually pre-registered or previously-seen) device without
+    // touching its registration_source/registered_by; only a brand-new row is stamped 'auto'.
+    const deviceWrite = existingDevice
+      ? supabase.from("devices").update(deviceRow).eq("device_id", device_id)
+      : supabase.from("devices").insert({ ...deviceRow, registration_source: "auto" });
 
     // Independent writes/reads that only depend on company_id — run concurrently.
     const [, settingsResult, dangerRulesResult] = await Promise.all([
-      supabase.from("devices").upsert(
-        {
-          device_id,
-          username,
-          company_id: company_id || null,
-          os: os || null,
-          agent_version: agent_version || null,
-          ip_address: ip_address || null,
-          status: "online",
-          last_seen: new Date().toISOString(),
-        },
-        { onConflict: "device_id" }
-      ),
+      deviceWrite,
       company_id
         ? supabase.from("settings").select("blacklisted_apps").eq("company_id", company_id).single()
         : Promise.resolve({ data: null as { blacklisted_apps: string[] } | null }),
