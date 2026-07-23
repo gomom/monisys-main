@@ -38,11 +38,11 @@ if (Test-Path $venvPip) {
             & $venvPython $postinstall -install -quiet 2>$null
         }
     } else {
-        Write-Host "venv pip install failed — falling back to system 'python -m pip'."
+        Write-Host "venv pip install failed - falling back to system 'python -m pip'."
         python -m pip install -q -r requirements.txt
     }
 } else {
-    Write-Host "venv unavailable — falling back to system 'python -m pip'."
+    Write-Host "venv unavailable - falling back to system 'python -m pip'."
     python -m pip install -q -r requirements.txt
 }
 
@@ -57,6 +57,6 @@ Start-Sleep -Seconds 1
 if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) {
     Write-Host "Agent started (PID $($proc.Id)). Logs: $LogFile"
 } else {
-    Write-Host "Agent failed to start — check $ErrFile"
+    Write-Host "Agent failed to start - check $ErrFile"
     exit 1
 }
