@@ -589,7 +589,10 @@ class LockDetector:
 # ═══════════════════════════
 class MonitoringAgent:
     def __init__(self, config_path="config.json"):
-        with open(config_path) as f:
+        # utf-8-sig transparently strips a UTF-8 BOM if present and behaves
+        # identically to plain utf-8 otherwise — cheap insurance against a
+        # config.json saved by an editor/tool that adds a BOM.
+        with open(config_path, encoding="utf-8-sig") as f:
             self.config = json.load(f)
 
         # Resolve username at runtime — don't trust shell variables in config

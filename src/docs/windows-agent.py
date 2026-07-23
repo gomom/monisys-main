@@ -999,7 +999,12 @@ class LockDetector:
 # =========================
 class MonitoringAgent:
     def __init__(self, config_path="config.json"):
-        with open(config_path) as f:
+        # utf-8-sig transparently strips a UTF-8 BOM if present (e.g. from Windows
+        # PowerShell 5.1's `Out-File -Encoding utf8`, which adds one by default) and
+        # behaves identically to plain utf-8 otherwise — a bare open() here would use
+        # the OS locale encoding on Windows and choke on a BOM with a confusing
+        # "Expecting value: line 1 column 1" JSONDecodeError.
+        with open(config_path, encoding="utf-8-sig") as f:
             self.config = json.load(f)
 
         # Resolve "auto" username to the current logged-in Windows user
