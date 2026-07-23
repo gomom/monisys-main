@@ -38,6 +38,7 @@ export default function AdminUsers() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [roleFilter, setRoleFilter] = useState("all");
   const [confirmAction, setConfirmAction] = useState<{ type: string; userId: string; email: string } | null>(null);
   const [addUserOpen, setAddUserOpen] = useState(false);
   const [newUser, setNewUser] = useState({ email: "", password: "", username: "", role: "viewer", companyId: "", departmentId: "" });
@@ -205,7 +206,8 @@ export default function AdminUsers() {
     const matchSearch = (u.username || "").toLowerCase().includes(search.toLowerCase()) ||
       (u.email || "").toLowerCase().includes(search.toLowerCase());
     const matchStatus = statusFilter === "all" || (u as any).status === statusFilter;
-    return matchSearch && matchStatus;
+    const matchRole = roleFilter === "all" || getUserRoles(u.user_id).includes(roleFilter as any);
+    return matchSearch && matchStatus && matchRole;
   });
 
   const pendingCount = (users ?? []).filter(u => (u as any).status === "pending").length;
@@ -266,6 +268,17 @@ export default function AdminUsers() {
               <SelectItem value="approved">Approved</SelectItem>
               <SelectItem value="denied">Denied</SelectItem>
               <SelectItem value="suspended">Suspended</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={roleFilter} onValueChange={setRoleFilter}>
+            <SelectTrigger className="w-32 h-8 text-xs">
+              <SelectValue placeholder="All roles" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Roles</SelectItem>
+              <SelectItem value="admin">Admin</SelectItem>
+              <SelectItem value="manager">Manager</SelectItem>
+              <SelectItem value="viewer">Viewer</SelectItem>
             </SelectContent>
           </Select>
           <p className="text-xs text-muted-foreground">{filtered.length} users</p>
