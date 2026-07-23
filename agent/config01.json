@@ -1,0 +1,20 @@
+{
+  "server_url": "http://172.16.100.63:54321/functions/v1/agent-ingest",
+  "api_key": "Ahmed@1985",
+  "request_timeout": 60,
+  "retry_attempts": 5,
+  "retry_delay": 10,
+  "device_id": "$DEVICE_ID",
+  "username": "auto",
+  "screenshot_interval": 300,
+  "heartbeat_interval": 60,
+  "batch_size": 10,
+  "monitor_files": true,
+  "monitor_screenshots": true,
+  "screenshot_quality": 60,
+  "file_watch_paths": [
+    "$HOME/Documents",
+    "$HOME/Desktop",
+    "$HOME/Downloads"
+  ]
+}

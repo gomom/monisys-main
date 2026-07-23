@@ -1,0 +1,45 @@
+# Logs
+logs
+*.log
+
+# Agent runtime artifacts (agent/*/run.sh, run.ps1)
+agent/*/.venv
+agent/*/agent.pid
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Secrets / local env files (not the .env.local.example template)
+.env
+.env_old
+supabase/functions/.env
+
+# Machine-local tool config
+.claude/settings.local.json
+.codex
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Supabase CLI local runtime state
+supabase/.branches
+supabase/.temp
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

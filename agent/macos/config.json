@@ -1,0 +1,21 @@
+{
+  "server_url": "http://YOUR_SERVER_ADDRESS:54321/functions/v1/agent-ingest",
+  "api_key": "Ahmed@1985",
+  "company_id": "",
+  "device_id": "CHANGE-ME-device-name",
+  "username": "auto",
+  "heartbeat_interval": 900,
+  "activity_check_interval": 60,
+  "send_interval": 15,
+  "screenshot_interval": 300,
+  "screenshot_quality": 60,
+  "batch_size": 10,
+  "monitor_files": true,
+  "monitor_usb": true,
+  "monitor_screenshots": true,
+  "idle_threshold": 300,
+  "request_timeout": 30,
+  "retry_attempts": 3,
+  "retry_delay": 10,
+  "file_watch_paths": []
+}

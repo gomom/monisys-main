@@ -1,0 +1,1 @@
+ALTER TABLE public.usb_blocked_devices ADD COLUMN target_device_ids text[] DEFAULT '{}'::text[];

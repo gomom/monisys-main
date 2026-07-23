@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { width: 340px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0a0f1a; color: #e2e8f0; padding: 16px; }
+    h1 { font-size: 15px; font-weight: 600; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+    h1 img { width: 20px; height: 20px; }
+    .status { padding: 8px 12px; border-radius: 8px; font-size: 12px; margin-bottom: 14px; }
+    .status.ok { background: rgba(34,197,94,0.15); color: #4ade80; border: 1px solid rgba(34,197,94,0.3); }
+    .status.err { background: rgba(239,68,68,0.15); color: #f87171; border: 1px solid rgba(239,68,68,0.3); }
+    label { display: block; font-size: 12px; color: #94a3b8; margin-bottom: 4px; margin-top: 10px; }
+    input { width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; font-size: 13px; outline: none; }
+    input:focus { border-color: #3b82f6; }
+    button { width: 100%; padding: 8px; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; margin-top: 12px; }
+    .btn-primary { background: #3b82f6; color: #fff; }
+    .btn-primary:hover { background: #2563eb; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 14px; }
+    .stat { text-align: center; background: #1e293b; border-radius: 8px; padding: 8px; }
+    .stat .num { font-size: 18px; font-weight: 700; color: #60a5fa; }
+    .stat .lbl { font-size: 10px; color: #64748b; margin-top: 2px; }
+    .section { margin-top: 14px; padding: 10px; background: #1e293b; border-radius: 8px; }
+    .section h3 { font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+    .feature { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #cbd5e1; padding: 3px 0; }
+    .feature .dot { width: 6px; height: 6px; border-radius: 50%; background: #4ade80; flex-shrink: 0; }
+    .footer { margin-top: 14px; text-align: center; font-size: 11px; color: #475569; }
+  </style>
+</head>
+<body>
+  <h1><img src="icon.png" alt="">MoniSys Browser Monitor</h1>
+  <div id="statusBox" class="status err">Not configured</div>
+
+  <label>Ingest URL</label>
+  <input id="ingestUrl" placeholder="https://…/functions/v1/agent-ingest">
+
+  <label>API Key</label>
+  <input id="apiKey" type="password" placeholder="Your agent API key">
+
+  <label>Device ID</label>
+  <input id="deviceId" placeholder="e.g. DESKTOP-ABC123">
+
+  <label>Username</label>
+  <input id="username" placeholder="e.g. john.doe">
+
+  <button class="btn-primary" id="saveBtn">Save Configuration</button>
+
+  <div class="stats">
+    <div class="stat"><div class="num" id="totalCount">0</div><div class="lbl">Detected</div></div>
+    <div class="stat"><div class="num" id="sentCount">0</div><div class="lbl">Sent</div></div>
+    <div class="stat"><div class="num" id="errorCount">0</div><div class="lbl">Errors</div></div>
+  </div>
+
+  <div class="section">
+    <h3>Monitoring Features</h3>
+    <div class="feature"><span class="dot"></span> Page visits with full URL & title</div>
+    <div class="feature"><span class="dot"></span> Tab open / close / switch tracking</div>
+    <div class="feature"><span class="dot"></span> Active browsing time per site</div>
+    <div class="feature"><span class="dot"></span> File upload detection</div>
+    <div class="feature"><span class="dot"></span> Idle detection (pauses tracking)</div>
+  </div>
+
+  <div class="footer">Events synced every 60 seconds • v2.0</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
