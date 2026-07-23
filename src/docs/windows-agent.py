@@ -1925,6 +1925,13 @@ class MonitoringAgent:
         print(f"  USB:        {'ON' if self.usb_monitor else 'OFF'}")
         print(f"  Files:      {'ON' if self._observer else 'OFF'}")
         print(f"  Browser:    {'ON' if self.browser_extractor else 'OFF'}")
+        if not HAS_PIL:
+            screenshot_status = "OFF (Pillow not installed — pip install Pillow)"
+        elif not self.config.get("monitor_screenshots", True):
+            screenshot_status = "OFF (disabled in config)"
+        else:
+            screenshot_status = f"ON (every {self.config.get('screenshot_interval', 300)}s, skipped while screen is locked)"
+        print(f"  Screenshots: {screenshot_status}")
         print(f"  Idle:       {self.config.get('idle_threshold', 300)}s threshold")
         print(f"  Sessions:   ON")
         print()

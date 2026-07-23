@@ -1777,6 +1777,13 @@ class MonitoringAgent:
         print(f"  Device:  {self.config['device_id']}")
         print(f"  User:    {self.config['username']}")
         print(f"  Server:  {self.config['server_url']}")
+        if not HAS_PIL:
+            screenshot_status = "OFF (Pillow not installed — pip install Pillow)"
+        elif not self.config.get("monitor_screenshots", True):
+            screenshot_status = "OFF (disabled in config)"
+        else:
+            screenshot_status = f"ON (every {self.config.get('screenshot_interval', 300)}s, skipped while screen is locked)"
+        print(f"  Screenshots: {screenshot_status}")
         print(f"  Idle:    {self._idle.threshold}s threshold")
 
         heartbeat_interval = self.config.get("heartbeat_interval", 60)
