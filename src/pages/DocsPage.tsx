@@ -51,7 +51,9 @@ const downloadJson = (filename: string, content: string) =>
   downloadFile(filename, content, "application/json");
 
 const DocsPage = () => {
+  const { profile } = useAuth();
   const agentIngestUrl = `${SUPABASE_URL}/functions/v1/agent-ingest`;
+  const companyIdPlaceholder = profile?.company_id || "YOUR-COMPANY-UUID";
 
   return (
     <AppLayout title="Documentation" subtitle="Setup guides and API reference">
@@ -317,7 +319,7 @@ launchctl load ~/Library/LaunchAgents/com.monitoring.agent.plist`} />
                   </p>
                   <CodeBlock code={`# Generate a fixed device ID from motherboard serial (recommended)
 $serial = (Get-WmiObject Win32_BaseBoard).SerialNumber
-$DEVICE_ID = "win-$($serial.Substring(0, [Math]::Min(12, $serial.Length))).ToLower()"
+$DEVICE_ID = "win-$($serial.Substring(0, [Math]::Min(12, $serial.Length)))".ToLower()
 Write-Host "Your Device ID: $DEVICE_ID"
 
 # Alternative: use BIOS UUID
@@ -344,7 +346,7 @@ cd C:\\MonitoringAgent
 
 # Generate device ID
 $serial = (Get-WmiObject Win32_BaseBoard).SerialNumber
-$DEVICE_ID = "win-$($serial.Substring(0, [Math]::Min(12, $serial.Length))).ToLower()"
+$DEVICE_ID = "win-$($serial.Substring(0, [Math]::Min(12, $serial.Length)))".ToLower()
 
 # Create config.json
 @"
@@ -353,6 +355,7 @@ $DEVICE_ID = "win-$($serial.Substring(0, [Math]::Min(12, $serial.Length))).ToLow
   "api_key": "Ahmed@1985",
   "device_id": "$DEVICE_ID",
   "username": "$($env:USERNAME)",
+  "company_id": "${companyIdPlaceholder}",
   "screenshot_interval": 300,
   "heartbeat_interval": 60,
   "batch_size": 10,
