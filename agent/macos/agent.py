@@ -553,10 +553,17 @@ class MonitoringAgent:
         # reconciled against the local file watcher at runtime (see
         # fetch_monitored_shares) — no config.json edit or restart needed to
         # add/remove/reassign a share from the admin UI.
-        self._monitored_shares = {}  # expanded local path -> {"watch": ObservedWatch, "id": share_id}
+        self._monitored_shares = {}  # expanded local path -> {"watch", "id", "name", "scan_interval"}
         self._share_status = {}  # share_id -> {"status": "watching"|"error", "error": str|None}
         self._last_share_fetch = 0
         self._share_fetch_interval = self.config.get("share_fetch_interval", 120)
+        # Baseline re-scan fallback (opt-in per share via scan_interval_seconds):
+        # a full directory diff that catches anything real-time watching missed
+        # (a transient watch-limit hit, an inotify queue overflow, the agent
+        # being down when the change happened). Off unless a share sets it.
+        self._share_baselines = {}  # share_id -> {path: (is_dir, mtime, size)}
+        self._share_scan_times = {}  # share_id -> last scan unix time
+        self._recent_file_event_paths = {}  # path -> unix time last reported by add_event
 
         # Idle detector
         idle_threshold = self.config.get("idle_threshold", 300)
@@ -659,6 +666,11 @@ class MonitoringAgent:
                 "ts": int(time.time()),
                 "data": data
             })
+            # Remember recently-reported paths so the optional baseline
+            # re-scan (see check_share_baselines) doesn't double-report a
+            # change the real-time watcher already caught.
+            if event_type == "file" and data.get("path"):
+                self._recent_file_event_paths[data["path"]] = time.time()
 
     # ─── USB Volume Watcher ───
 
@@ -938,13 +950,19 @@ class MonitoringAgent:
             if not path:
                 continue
             expanded = os.path.abspath(os.path.expanduser(os.path.expandvars(path)))
-            desired[expanded] = {"id": share.get("id"), "name": share.get("name", expanded)}
+            desired[expanded] = {
+                "id": share.get("id"),
+                "name": share.get("name", expanded),
+                "scan_interval": share.get("scan_interval_seconds"),
+            }
 
         # Stop watching shares that are no longer assigned/enabled
         for path in list(self._monitored_shares.keys()):
             if path not in desired:
                 entry = self._monitored_shares.pop(path)
                 self._share_status.pop(entry.get("id"), None)
+                self._share_baselines.pop(entry.get("id"), None)
+                self._share_scan_times.pop(entry.get("id"), None)
                 try:
                     self._observer.unschedule(entry["watch"])
                     print(f"  Stopped watching share: {path}")
@@ -958,6 +976,13 @@ class MonitoringAgent:
         for sid in list(self._share_status.keys()):
             if sid not in desired_ids:
                 self._share_status.pop(sid, None)
+
+        # A share whose path hasn't changed doesn't need its watch touched,
+        # but name/scan_interval may have been edited — keep them in sync.
+        for path, info in desired.items():
+            if path in self._monitored_shares:
+                self._monitored_shares[path]["name"] = info["name"]
+                self._monitored_shares[path]["scan_interval"] = info.get("scan_interval")
 
         new_paths = {p: info for p, info in desired.items() if p not in self._monitored_shares}
         if not new_paths:
@@ -977,7 +1002,10 @@ class MonitoringAgent:
                     continue
                 try:
                     watch = self._observer.schedule(self._file_handler, path, recursive=True)
-                    self._monitored_shares[path] = {"watch": watch, "id": share_id}
+                    self._monitored_shares[path] = {
+                        "watch": watch, "id": share_id,
+                        "name": info["name"], "scan_interval": info.get("scan_interval"),
+                    }
                     if share_id:
                         self._share_status[share_id] = {"status": "watching", "error": None}
                     print(f"  Watching share: {path} ({info['name']})")
@@ -987,6 +1015,124 @@ class MonitoringAgent:
                         self._share_status[share_id] = {"status": "error", "error": str(e)}
 
         threading.Thread(target=_add_shares, daemon=True).start()
+
+    def _walk_snapshot(self, root):
+        """Build a {path: (is_dir, mtime, size)} snapshot of a directory tree."""
+        snapshot = {}
+        for dirpath, dirnames, filenames in os.walk(root):
+            for d in dirnames:
+                p = os.path.join(dirpath, d)
+                try:
+                    st = os.stat(p)
+                    snapshot[p] = (True, int(st.st_mtime), 0)
+                except OSError:
+                    continue
+            for f in filenames:
+                p = os.path.join(dirpath, f)
+                try:
+                    st = os.stat(p)
+                    snapshot[p] = (False, int(st.st_mtime), st.st_size)
+                except OSError:
+                    continue
+        return snapshot
+
+    def _scan_share_baseline(self, share_id, path, name):
+        """Periodic full-tree re-scan safety net: catches any file/folder
+        change that real-time watching missed (a transient watch-limit hit,
+        an inotify queue overflow, the agent being down when it happened).
+        Diffs the tree against the last snapshot and emits synthetic events
+        for anything different, skipping paths add_event() already reported
+        very recently (avoids double-reporting the common case where
+        real-time watching worked fine)."""
+        try:
+            current = self._walk_snapshot(path)
+        except Exception as e:
+            print(f"  Baseline scan failed for share {name}: {e}")
+            return
+
+        previous = self._share_baselines.get(share_id)
+        if previous is None:
+            # First scan establishes the baseline silently — don't emit a
+            # "created" event for every pre-existing file in the tree.
+            self._share_baselines[share_id] = current
+            print(f"  Baseline scan: {name} — {len(current)} entries indexed")
+            return
+
+        now = time.time()
+        recent_cutoff = now - max(self.config.get("share_fetch_interval", 120), 60)
+
+        def recently_reported(p):
+            return self._recent_file_event_paths.get(p, 0) >= recent_cutoff
+
+        new_paths = set(current) - set(previous)
+        removed_paths = set(previous) - set(current)
+        common_paths = set(current) & set(previous)
+        found = 0
+
+        for p in sorted(new_paths):
+            if recently_reported(p):
+                continue
+            is_dir, _, size = current[p]
+            found += 1
+            self.add_event("file", {
+                "action": "created",
+                "path": p,
+                "file_name": os.path.basename(p),
+                "file_size": 0 if is_dir else size,
+                "kind": "folder" if is_dir else "file",
+                "source": "baseline_scan",
+                "message": f"{'Created folder' if is_dir else 'Created'} {os.path.basename(p)} (found by periodic scan)",
+            })
+        for p in sorted(removed_paths):
+            if recently_reported(p):
+                continue
+            is_dir = previous[p][0]
+            found += 1
+            self.add_event("file", {
+                "action": "deleted",
+                "path": p,
+                "file_name": os.path.basename(p),
+                "kind": "folder" if is_dir else "file",
+                "source": "baseline_scan",
+                "message": f"Deleted {'folder' if is_dir else 'file'} {os.path.basename(p)} (found by periodic scan)",
+            })
+        for p in common_paths:
+            is_dir, mtime, size = current[p]
+            prev_is_dir, prev_mtime, prev_size = previous[p]
+            if not is_dir and (mtime != prev_mtime or size != prev_size) and not recently_reported(p):
+                found += 1
+                self.add_event("file", {
+                    "action": "modified",
+                    "path": p,
+                    "file_name": os.path.basename(p),
+                    "file_size": size,
+                    "kind": "file",
+                    "source": "baseline_scan",
+                    "message": f"Modified {os.path.basename(p)} (found by periodic scan)",
+                })
+
+        self._share_baselines[share_id] = current
+        if found:
+            print(f"  Baseline scan: {name} — {found} change(s) found that real-time watching missed")
+
+    def check_share_baselines(self):
+        """Run any due periodic baseline scans — each on its own thread so a
+        slow scan of one large share can't delay anything else. Opt-in per
+        share via scan_interval_seconds; shares without it set are skipped."""
+        now = time.time()
+        for path, info in list(self._monitored_shares.items()):
+            interval = info.get("scan_interval")
+            if not interval:
+                continue
+            share_id = info.get("id")
+            if now - self._share_scan_times.get(share_id, 0) < interval:
+                continue
+            self._share_scan_times[share_id] = now
+            threading.Thread(
+                target=self._scan_share_baseline,
+                args=(share_id, path, info.get("name", path)),
+                daemon=True,
+            ).start()
 
     def is_usb_blocked(self, device_info):
         """Check if a USB device matches any blocklist rule."""
@@ -1940,6 +2086,8 @@ class MonitoringAgent:
         search_check_interval = self.config.get("search_check_interval", 10)
         file_open_interval = max(3, int(self.config.get("file_open_check_interval", 5)))
         last_file_open = 0
+        last_baseline_check = 0
+        baseline_check_interval = 15  # coordinator tick; each share's own scan_interval_seconds governs actual scan cadence
 
         update_check_interval = 3600
         last_update_check = 0
@@ -1976,6 +2124,11 @@ class MonitoringAgent:
                     if now - self._last_share_fetch >= self._share_fetch_interval:
                         self.fetch_monitored_shares()
                         self._last_share_fetch = now
+
+                    # Baseline re-scan safety net (opt-in per share)
+                    if now - last_baseline_check >= baseline_check_interval:
+                        self.check_share_baselines()
+                        last_baseline_check = now
 
                     # Periodic update check
                     if now - last_update_check >= update_check_interval:

@@ -124,7 +124,7 @@ Deno.serve(async (req) => {
         return targets.length === 0 || (deviceId && targets.includes(deviceId));
       });
       return new Response(JSON.stringify({
-        shares: filteredShares.map((s: any) => ({ id: s.id, name: s.name, path: s.path })),
+        shares: filteredShares.map((s: any) => ({ id: s.id, name: s.name, path: s.path, scan_interval_seconds: s.scan_interval_seconds })),
       }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },

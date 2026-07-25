@@ -875,9 +875,13 @@ const StorageMonitoringPage = () => {
               </Select>
             </div>
             <div>
-              <Label className="text-xs">Scan Interval <span className="text-muted-foreground">(optional, seconds)</span></Label>
-              <Input type="number" min={30} max={86400} placeholder="Reserved for future use" value={form.scanInterval} onChange={(e) => setForm((p) => ({ ...p, scanInterval: e.target.value }))} className="mt-1 h-8 text-xs max-w-40" />
-              <p className="text-[11px] text-muted-foreground mt-1">Watching is real-time (event-driven), not polling — reserved for a possible future baseline-rescan fallback.</p>
+              <Label className="text-xs">Baseline Re-scan <span className="text-muted-foreground">(optional, seconds)</span></Label>
+              <Input type="number" min={30} max={86400} placeholder="Off by default" value={form.scanInterval} onChange={(e) => setForm((p) => ({ ...p, scanInterval: e.target.value }))} className="mt-1 h-8 text-xs max-w-40" />
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Watching is real-time and doesn't need this — set it as a safety net that periodically
+                walks the whole tree and reports anything real-time watching missed (e.g. a temporary
+                watch-limit hit or the agent being restarted mid-change). Off unless set.
+              </p>
             </div>
             <div className="flex items-center justify-between pt-1">
               <Label className="text-xs">Enable Monitoring</Label>
