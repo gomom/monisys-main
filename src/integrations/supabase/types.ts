@@ -602,6 +602,8 @@ export type Database = {
           company_id: string
           data_retention_days: number | null
           id: string
+          idle_alert_threshold_minutes: number
+          screenshot_capture_enabled: boolean
           screenshot_interval: number | null
           updated_at: string
         }
@@ -611,6 +613,8 @@ export type Database = {
           company_id: string
           data_retention_days?: number | null
           id?: string
+          idle_alert_threshold_minutes?: number
+          screenshot_capture_enabled?: boolean
           screenshot_interval?: number | null
           updated_at?: string
         }
@@ -620,6 +624,8 @@ export type Database = {
           company_id?: string
           data_retention_days?: number | null
           id?: string
+          idle_alert_threshold_minutes?: number
+          screenshot_capture_enabled?: boolean
           screenshot_interval?: number | null
           updated_at?: string
         }

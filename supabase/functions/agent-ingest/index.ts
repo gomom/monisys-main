@@ -159,11 +159,17 @@ Deno.serve(async (req) => {
       : supabase.from("devices").insert({ ...deviceRow, registration_source: "auto" });
 
     // Independent writes/reads that only depend on company_id — run concurrently.
+    type SettingsRow = {
+      blacklisted_apps: string[] | null;
+      alert_rules: { usb?: boolean; idle?: boolean; blacklist?: boolean; bulk_file?: boolean } | null;
+      screenshot_capture_enabled: boolean | null;
+      idle_alert_threshold_minutes: number | null;
+    };
     const [, settingsResult, dangerRulesResult] = await Promise.all([
       deviceWrite,
       company_id
-        ? supabase.from("settings").select("blacklisted_apps").eq("company_id", company_id).single()
-        : Promise.resolve({ data: null as { blacklisted_apps: string[] } | null }),
+        ? supabase.from("settings").select("blacklisted_apps, alert_rules, screenshot_capture_enabled, idle_alert_threshold_minutes").eq("company_id", company_id).maybeSingle()
+        : Promise.resolve({ data: null as SettingsRow | null }),
       company_id
         ? supabase.from("app_rules").select("app_name").eq("company_id", company_id).eq("category", "danger")
         : Promise.resolve({ data: null as { app_name: string }[] | null }),
@@ -173,6 +179,18 @@ Deno.serve(async (req) => {
     let blacklistedApps: string[] = settingsResult.data?.blacklisted_apps || [];
     // Load danger-categorized apps/websites from app_rules
     let dangerApps: string[] = (dangerRulesResult.data || []).map((r: { app_name: string }) => r.app_name.toLowerCase());
+
+    // Alert-rule toggles: a missing settings row or a missing key both mean "on"
+    // (matches the DEFAULT applied to new rows) — only an explicit `false` turns
+    // an alert type off, so this can't be a company that hasn't visited the
+    // Settings page yet silently going alert-blind.
+    const alertRules = settingsResult.data?.alert_rules || {};
+    const usbAlertsEnabled = alertRules.usb !== false;
+    const idleAlertsEnabled = alertRules.idle !== false;
+    const blacklistAlertsEnabled = alertRules.blacklist !== false;
+    const bulkFileAlertsEnabled = alertRules.bulk_file !== false;
+    const idleAlertThresholdSeconds = (settingsResult.data?.idle_alert_threshold_minutes ?? 30) * 60;
+    const screenshotCaptureEnabled = settingsResult.data?.screenshot_capture_enabled !== false;
 
     // ── Handle explicit session events from agent (login/logout/lock/unlock) ──
     const sessionEvents = events.filter((e) => e.type === "session");
@@ -376,7 +394,7 @@ Deno.serve(async (req) => {
     await Promise.all(
       events.map(async (event, index) => {
         const screenshotB64 = event.data?.image_base64 || event.data?.image;
-        if (event.type === "screenshot" && screenshotB64) {
+        if (event.type === "screenshot" && screenshotB64 && screenshotCaptureEnabled) {
           const b64 = screenshotB64 as string;
           try {
             const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -414,6 +432,14 @@ Deno.serve(async (req) => {
             ts: event.ts,
             data: { message: "Screenshot captured" },
           };
+        } else if (event.type === "screenshot" && screenshotB64) {
+          // Screenshot capture is disabled in this company's Settings — drop the
+          // image entirely rather than uploading it or storing a placeholder row.
+          cleanedEvents[index] = {
+            type: event.type,
+            ts: event.ts,
+            data: { message: "Screenshot capture disabled for this company" },
+          };
         } else {
           cleanedEvents[index] = event;
         }
@@ -450,6 +476,9 @@ Deno.serve(async (req) => {
 
     // Event types that are only used for device/session status — never store in events table
     const statusOnlyTypes = new Set(["heartbeat", "idle", "screensaver", "lock", "unlock", "sleep", "session"]);
+    // Screenshot capture disabled for this company — the image was already dropped
+    // above; don't store the now-imageless placeholder row in events either.
+    if (!screenshotCaptureEnabled) statusOnlyTypes.add("screenshot");
 
     // Batch insert events (with base64 stripped from screenshots, status-only events excluded)
     const storableEvents = cleanedEvents.filter((e) => !statusOnlyTypes.has(e.type));
@@ -487,8 +516,29 @@ Deno.serve(async (req) => {
     const newDangerAutoAdds = new Set<string>();
 
     for (const event of events) {
+      // Idle alert: fires once per idle_end whose duration crossed the configured
+      // threshold — reuses the idle_start/idle_end events already in every batch,
+      // no agent-side change needed.
+      if (
+        idleAlertsEnabled &&
+        event.type === "idle" &&
+        event.data?.action === "idle_end" &&
+        Number(event.data?.duration ?? 0) >= idleAlertThresholdSeconds
+      ) {
+        const durationMinutes = Math.round(Number(event.data.duration) / 60);
+        alertsToInsert.push({
+          device_id,
+          username,
+          company_id: company_id || null,
+          type: "idle",
+          severity: "low",
+          message: `User was idle for ${durationMinutes} minute${durationMinutes === 1 ? "" : "s"}`,
+          ts: event.ts,
+        });
+      }
+
       // USB alert
-      if (event.type === "usb" && event.data?.action === "connected") {
+      if (usbAlertsEnabled && event.type === "usb" && event.data?.action === "connected") {
         alertsToInsert.push({
           device_id,
           username,
@@ -501,7 +551,7 @@ Deno.serve(async (req) => {
       }
 
       // Blacklisted app alert
-      if ((event.type === "app_usage" || event.type === "app") && blacklistedApps.length > 0) {
+      if (blacklistAlertsEnabled && (event.type === "app_usage" || event.type === "app") && blacklistedApps.length > 0) {
         const appName = String(event.data?.app_name || event.data?.app || event.data?.name || "");
         if (blacklistedApps.some((b) => appName.toLowerCase().includes(b.toLowerCase()))) {
           alertsToInsert.push({
@@ -545,6 +595,7 @@ Deno.serve(async (req) => {
         (ev) => ev.type === "file" && ev.data?.action === "deleted"
       ).length;
       if (
+        bulkFileAlertsEnabled &&
         event.type === "file" &&
         event.data?.action === "deleted" &&
         deleteCount >= 5
