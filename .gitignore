@@ -5,6 +5,10 @@ logs
 # Agent runtime artifacts (agent/*/run.sh, run.ps1)
 agent/*/.venv
 agent/*/agent.pid
+
+# Storage Monitoring CSV event logger runtime artifacts (scripts/run_events_logger.sh)
+/events
+scripts/events_logger.pid
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

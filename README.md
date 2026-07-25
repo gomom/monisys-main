@@ -106,6 +106,19 @@ launchd on macOS, Scheduled Task on Windows).
 For a full on-prem multi-machine rollout (server + endpoints), see
 `docs/deployment.md`.
 
+## Storage Monitoring CSV event logger
+
+`scripts/export_events_csv.py` polls this server's own Supabase API for new
+file events under any configured network share (Storage Monitoring page) and
+writes them to timestamped CSV files in `events/` at the repo root, matching
+that page's own CSV export format:
+
+```bash
+cd scripts
+./run_events_logger.sh
+./stop_events_logger.sh
+```
+
 ## Local files
 
 - `docker-compose.yml`
