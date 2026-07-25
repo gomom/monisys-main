@@ -1054,16 +1054,31 @@ class MonitoringAgent:
             for ap in auto_paths:
                 if ap not in watch_paths and os.path.isdir(ap):
                     watch_paths.append(ap)
-            watched = set()
-            for path in watch_paths:
-                expanded = os.path.abspath(os.path.expanduser(os.path.expandvars(path)))
-                if expanded in watched:
-                    continue
-                if os.path.isdir(expanded):
-                    self._observer.schedule(self._file_handler, expanded, recursive=True)
-                    watched.add(expanded)
-                    print(f"  Watching: {expanded}")
-            self._observer.start()
+            # Scheduling + starting recursive watches happens on a background thread:
+            # watchdog's backend walks the whole directory tree synchronously inside
+            # Observer.start(), and a slow/unresponsive path (a laggy mapped network
+            # drive in file_watch_paths) can block that call for a very long time —
+            # which would otherwise hang __init__ before the agent ever gets to run()
+            # and starts sending heartbeats/events at all.
+            def _start_file_watcher(paths):
+                watched = set()
+                for path in paths:
+                    expanded = os.path.abspath(os.path.expanduser(os.path.expandvars(path)))
+                    if expanded in watched:
+                        continue
+                    if os.path.isdir(expanded):
+                        try:
+                            self._observer.schedule(self._file_handler, expanded, recursive=True)
+                            watched.add(expanded)
+                            print(f"  Watching: {expanded}")
+                        except Exception as e:
+                            print(f"  Failed to watch {expanded}: {e}")
+                try:
+                    self._observer.start()
+                except Exception as e:
+                    print(f"  File observer failed to start: {e}")
+
+            threading.Thread(target=_start_file_watcher, args=(watch_paths,), daemon=True).start()
 
         # USB monitor
         self.usb_monitor = USBMonitor(self) if self.config.get("monitor_usb", True) else None

@@ -65,6 +65,12 @@ const DevicesPage = () => {
         registration_source: "manual",
         registered_by: user?.id ?? null,
         status: "offline",
+        // devices.last_seen defaults to now() at the column level — without this
+        // explicit override, a device that has never actually checked in would
+        // immediately look like it has a fresh last_seen, defeating
+        // isAwaitingCheckIn() and showing a misleading "Idle"/"Offline" badge
+        // instead of "Awaiting Check-in".
+        last_seen: null,
       });
       if (error) throw error;
     },
