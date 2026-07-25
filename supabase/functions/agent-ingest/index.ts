@@ -21,6 +21,7 @@ interface IngestPayload {
   ip_address?: string;
   events: IngestEvent[];
   screenshots?: { image_url: string; ts: number }[];
+  share_status?: { id: string; status: "watching" | "error"; error?: string }[];
 }
 
 Deno.serve(async (req) => {
@@ -131,7 +132,7 @@ Deno.serve(async (req) => {
     }
 
     const payload: IngestPayload = await req.json();
-    const { device_id, username, os, agent_version, ip_address, events, screenshots } = payload;
+    const { device_id, username, os, agent_version, ip_address, events, screenshots, share_status } = payload;
     let { company_id } = payload;
 
     if (!device_id || !username || !events) {
@@ -758,6 +759,30 @@ Deno.serve(async (req) => {
             if (error) console.error("Auto-add danger rules error:", error);
           })
       );
+    }
+
+    // Storage Monitoring: record whether this device actually managed to watch
+    // each share it was assigned — otherwise a bad path (too large/unreachable)
+    // fails silently, visible only in that device's own agent.log. Scoped to
+    // company_id so a device can never touch another company's share rows.
+    if (share_status && share_status.length > 0 && company_id) {
+      for (const s of share_status) {
+        writes.push(
+          supabase
+            .from("monitored_shares")
+            .update({
+              last_watch_status: s.status,
+              last_watch_error: s.status === "error" ? (s.error || "Unknown error") : null,
+              last_reported_by: device_id,
+              last_reported_at: new Date().toISOString(),
+            })
+            .eq("id", s.id)
+            .eq("company_id", company_id)
+            .then(({ error }) => {
+              if (error) console.error("Share status update error:", error);
+            })
+        );
+      }
     }
 
     await Promise.all(writes);

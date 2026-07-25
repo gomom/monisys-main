@@ -553,7 +553,8 @@ class MonitoringAgent:
         # reconciled against the local file watcher at runtime (see
         # fetch_monitored_shares) — no config.json edit or restart needed to
         # add/remove/reassign a share from the admin UI.
-        self._monitored_shares = {}  # expanded local path -> watchdog ObservedWatch
+        self._monitored_shares = {}  # expanded local path -> {"watch": ObservedWatch, "id": share_id}
+        self._share_status = {}  # share_id -> {"status": "watching"|"error", "error": str|None}
         self._last_share_fetch = 0
         self._share_fetch_interval = self.config.get("share_fetch_interval", 120)
 
@@ -906,7 +907,10 @@ class MonitoringAgent:
     def fetch_monitored_shares(self):
         """Fetch this device's assigned shares and reconcile them against the
         running file watcher — add newly-assigned/enabled shares, drop ones
-        that were removed/disabled/reassigned since the last fetch."""
+        that were removed/disabled/reassigned since the last fetch. Per-share
+        outcome (watching/error) is tracked in self._share_status and reported
+        back to the server on the next send_events() call, so a bad path
+        (too large/unreachable) is visible in the UI, not just agent.log."""
         if not self._observer:
             return
         try:
@@ -934,19 +938,28 @@ class MonitoringAgent:
             if not path:
                 continue
             expanded = os.path.abspath(os.path.expanduser(os.path.expandvars(path)))
-            desired[expanded] = share.get("name", expanded)
+            desired[expanded] = {"id": share.get("id"), "name": share.get("name", expanded)}
 
         # Stop watching shares that are no longer assigned/enabled
         for path in list(self._monitored_shares.keys()):
             if path not in desired:
-                watch = self._monitored_shares.pop(path)
+                entry = self._monitored_shares.pop(path)
+                self._share_status.pop(entry.get("id"), None)
                 try:
-                    self._observer.unschedule(watch)
+                    self._observer.unschedule(entry["watch"])
                     print(f"  Stopped watching share: {path}")
                 except Exception as e:
                     print(f"  Failed to unwatch share {path}: {e}")
 
-        new_paths = {p: n for p, n in desired.items() if p not in self._monitored_shares}
+        # Prune status for any share id no longer desired at all — including
+        # one that previously failed to schedule (so never made it into
+        # self._monitored_shares) and was since removed/disabled/reassigned.
+        desired_ids = {info.get("id") for info in desired.values()}
+        for sid in list(self._share_status.keys()):
+            if sid not in desired_ids:
+                self._share_status.pop(sid, None)
+
+        new_paths = {p: info for p, info in desired.items() if p not in self._monitored_shares}
         if not new_paths:
             return
 
@@ -955,16 +968,23 @@ class MonitoringAgent:
         # slow/huge — run it on a background thread so a bad share can only
         # ever delay watching itself, never block heartbeats/the main loop.
         def _add_shares():
-            for path, name in new_paths.items():
+            for path, info in new_paths.items():
+                share_id = info.get("id")
                 if not os.path.isdir(path):
-                    print(f"  Monitored share not accessible, skipping: {path} ({name})")
+                    print(f"  Monitored share not accessible, skipping: {path} ({info['name']})")
+                    if share_id:
+                        self._share_status[share_id] = {"status": "error", "error": "Path not accessible from this agent"}
                     continue
                 try:
                     watch = self._observer.schedule(self._file_handler, path, recursive=True)
-                    self._monitored_shares[path] = watch
-                    print(f"  Watching share: {path} ({name})")
+                    self._monitored_shares[path] = {"watch": watch, "id": share_id}
+                    if share_id:
+                        self._share_status[share_id] = {"status": "watching", "error": None}
+                    print(f"  Watching share: {path} ({info['name']})")
                 except Exception as e:
                     print(f"  Failed to watch share {path}: {e}")
+                    if share_id:
+                        self._share_status[share_id] = {"status": "error", "error": str(e)}
 
         threading.Thread(target=_add_shares, daemon=True).start()
 
@@ -1840,6 +1860,11 @@ class MonitoringAgent:
             "ip_address": local_ip,
             "events": batch
         }
+        if self._share_status:
+            payload["share_status"] = [
+                {"id": sid, "status": info["status"], **({"error": info["error"]} if info.get("error") else {})}
+                for sid, info in self._share_status.items()
+            ]
 
         attempts = self.config.get("retry_attempts", 3)
         for i in range(attempts):

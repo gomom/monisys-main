@@ -697,6 +697,10 @@ export type Database = {
           created_by: string | null
           enabled: boolean
           id: string
+          last_reported_at: string | null
+          last_reported_by: string | null
+          last_watch_error: string | null
+          last_watch_status: string | null
           name: string
           path: string
           scan_interval_seconds: number | null
@@ -709,6 +713,10 @@ export type Database = {
           created_by?: string | null
           enabled?: boolean
           id?: string
+          last_reported_at?: string | null
+          last_reported_by?: string | null
+          last_watch_error?: string | null
+          last_watch_status?: string | null
           name: string
           path: string
           scan_interval_seconds?: number | null
@@ -721,6 +729,10 @@ export type Database = {
           created_by?: string | null
           enabled?: boolean
           id?: string
+          last_reported_at?: string | null
+          last_reported_by?: string | null
+          last_watch_error?: string | null
+          last_watch_status?: string | null
           name?: string
           path?: string
           scan_interval_seconds?: number | null
