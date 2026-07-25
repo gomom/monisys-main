@@ -18,6 +18,7 @@ import {
   Clock,
   HeartPulse,
   Package,
+  FolderTree,
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useLocation } from "react-router-dom";
@@ -44,6 +45,7 @@ const mainNavItems = [
   { title: "Devices", url: "/devices", icon: Monitor },
   { title: "Activity Timeline", url: "/activity", icon: Clock },
   { title: "File Activity", url: "/storage-activity", icon: HardDrive },
+  { title: "Storage Monitoring", url: "/storage-monitoring", icon: FolderTree },
   { title: "USB Activity", url: "/usb-activity", icon: Usb },
   { title: "APPs & Web Monitoring", url: "/app-monitoring", icon: Globe },
   { title: "Software Installs", url: "/software-installs", icon: Package },

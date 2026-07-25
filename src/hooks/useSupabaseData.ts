@@ -361,6 +361,20 @@ export function useSettings() {
   });
 }
 
+export function useMonitoredShares() {
+  return useQuery({
+    queryKey: ["monitored-shares"],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("monitored_shares")
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return data;
+    },
+  });
+}
+
 export function useDashboardStats() {
   return useQuery({
     queryKey: ["dashboard-stats"],

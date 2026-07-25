@@ -250,12 +250,18 @@ class FileChangeHandler(FileSystemEventHandler):
         return norm.endswith(os.sep + "downloads") or norm.endswith(os.sep + "download")
 
     def on_moved(self, event):
-        """Handle file renames — also detects completed browser downloads and temp->final saves."""
-        if event.is_directory:
-            return
+        """Handle file/folder renames — also detects completed browser downloads and temp->final saves."""
         src = event.src_path
         dst = event.dest_path
         if self._is_excluded(dst) or self._is_noisy_path(dst):
+            return
+        if event.is_directory:
+            self.agent.add_event("file", {
+                "action": "renamed", "path": dst, "old_path": src,
+                "file_name": os.path.basename(dst), "old_name": os.path.basename(src),
+                "kind": "folder",
+                "message": f"Renamed folder {os.path.basename(src)} → {os.path.basename(dst)}"
+            })
             return
 
         src_ext = os.path.splitext(src)[1].lower()
@@ -1088,6 +1094,14 @@ class MonitoringAgent:
         self._last_blocklist_fetch = 0
         self._blocklist_fetch_interval = self.config.get("blocklist_fetch_interval", 60)
 
+        # Storage Monitoring: server-assigned shares this device should watch,
+        # reconciled against the local file watcher at runtime (see
+        # fetch_monitored_shares) — no config.json edit or restart needed to
+        # add/remove/reassign a share from the admin UI.
+        self._monitored_shares = {}  # expanded local path -> watchdog ObservedWatch
+        self._last_share_fetch = 0
+        self._share_fetch_interval = self.config.get("share_fetch_interval", 120)
+
     def fetch_usb_blocklist(self):
         """Fetch the USB blocklist from the server for this device."""
         try:
@@ -1112,6 +1126,73 @@ class MonitoringAgent:
                 print(f"  Blocklist fetch: {resp.status_code}")
         except Exception as e:
             print(f"  Blocklist fetch error: {e}")
+
+    # ─── Storage Monitoring: dynamic share watching ───
+
+    def fetch_monitored_shares(self):
+        """Fetch this device's assigned shares and reconcile them against the
+        running file watcher — add newly-assigned/enabled shares, drop ones
+        that were removed/disabled/reassigned since the last fetch."""
+        if not self._observer:
+            return
+        try:
+            resp = requests.get(
+                self.config["server_url"],
+                headers={"x-api-key": self.config["api_key"], "Content-Type": "application/json"},
+                params={
+                    "action": "get_watch_paths",
+                    "company_id": self.config.get("company_id", ""),
+                    "device_id": self.config["device_id"],
+                },
+                timeout=10
+            )
+            if resp.status_code != 200:
+                print(f"  Monitored shares fetch: {resp.status_code}")
+                return
+            shares = resp.json().get("shares", [])
+        except Exception as e:
+            print(f"  Monitored shares fetch error: {e}")
+            return
+
+        desired = {}
+        for share in shares:
+            path = share.get("path", "")
+            if not path:
+                continue
+            expanded = os.path.abspath(os.path.expanduser(os.path.expandvars(path)))
+            desired[expanded] = share.get("name", expanded)
+
+        # Stop watching shares that are no longer assigned/enabled
+        for path in list(self._monitored_shares.keys()):
+            if path not in desired:
+                watch = self._monitored_shares.pop(path)
+                try:
+                    self._observer.unschedule(watch)
+                    print(f"  Stopped watching share: {path}")
+                except Exception as e:
+                    print(f"  Failed to unwatch share {path}: {e}")
+
+        new_paths = {p: n for p, n in desired.items() if p not in self._monitored_shares}
+        if not new_paths:
+            return
+
+        # Scheduling a path on an already-running Observer walks it
+        # synchronously (same hang risk fixed for startup above) if it's
+        # slow/huge — run it on a background thread so a bad share can only
+        # ever delay watching itself, never block heartbeats/the main loop.
+        def _add_shares():
+            for path, name in new_paths.items():
+                if not os.path.isdir(path):
+                    print(f"  Monitored share not accessible, skipping: {path} ({name})")
+                    continue
+                try:
+                    watch = self._observer.schedule(self._file_handler, path, recursive=True)
+                    self._monitored_shares[path] = watch
+                    print(f"  Watching share: {path} ({name})")
+                except Exception as e:
+                    print(f"  Failed to watch share {path}: {e}")
+
+        threading.Thread(target=_add_shares, daemon=True).start()
 
     def is_usb_blocked(self, device_info):
         """Check if a USB device matches any blocklist rule."""
@@ -2008,6 +2089,10 @@ class MonitoringAgent:
                     if now - self._last_blocklist_fetch >= self._blocklist_fetch_interval:
                         self.fetch_usb_blocklist()
                         self._last_blocklist_fetch = now
+
+                    if now - self._last_share_fetch >= self._share_fetch_interval:
+                        self.fetch_monitored_shares()
+                        self._last_share_fetch = now
 
                     if now - last_update_check >= update_check_interval:
                         self.check_for_update()

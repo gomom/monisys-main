@@ -95,6 +95,41 @@ Deno.serve(async (req) => {
       });
     }
 
+    // ─── GET: Monitored shares endpoint (Storage Monitoring) ───
+    if (req.method === "GET" && url.searchParams.get("action") === "get_watch_paths") {
+      const companyId = url.searchParams.get("company_id");
+      const deviceId = url.searchParams.get("device_id");
+      if (!companyId) {
+        return new Response(JSON.stringify({ error: "Missing company_id" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { data: shares, error } = await supabase
+        .from("monitored_shares")
+        .select("id, name, path, scan_interval_seconds, target_device_ids")
+        .eq("company_id", companyId)
+        .eq("enabled", true);
+      if (error) {
+        return new Response(JSON.stringify({ error: error.message }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      // Same scoping convention as get_blocklist: empty target_device_ids means
+      // company-wide, otherwise only devices explicitly listed.
+      const filteredShares = (shares || []).filter((share: any) => {
+        const targets = share.target_device_ids || [];
+        return targets.length === 0 || (deviceId && targets.includes(deviceId));
+      });
+      return new Response(JSON.stringify({
+        shares: filteredShares.map((s: any) => ({ id: s.id, name: s.name, path: s.path })),
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const payload: IngestPayload = await req.json();
     const { device_id, username, os, agent_version, ip_address, events, screenshots } = payload;
     let { company_id } = payload;

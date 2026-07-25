@@ -12,6 +12,7 @@ import DevicesPage from "./pages/DevicesPage";
 import ActivityPage from "./pages/ActivityPage";
 import ScreenshotsPage from "./pages/ScreenshotsPage";
 import StorageActivityPage from "./pages/StorageActivityPage";
+import StorageMonitoringPage from "./pages/StorageMonitoringPage";
 import AlertsPage from "./pages/AlertsPage";
 import ProductivityPage from "./pages/ProductivityPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -112,6 +113,7 @@ const AppRoutes = () => (
     <Route path="/devices" element={<ProtectedRoute><DevicesPage /></ProtectedRoute>} />
     <Route path="/activity" element={<ProtectedRoute><ActivityPage /></ProtectedRoute>} />
     <Route path="/storage-activity" element={<ProtectedRoute><StorageActivityPage /></ProtectedRoute>} />
+    <Route path="/storage-monitoring" element={<ProtectedRoute><StorageMonitoringPage /></ProtectedRoute>} />
     <Route path="/usb-activity" element={<ProtectedRoute><UsbActivityPage /></ProtectedRoute>} />
     <Route path="/screenshots" element={<ProtectedRoute><ScreenshotsPage /></ProtectedRoute>} />
     <Route path="/app-monitoring" element={<ProtectedRoute><AppMonitoringPage /></ProtectedRoute>} />

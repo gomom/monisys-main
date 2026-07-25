@@ -690,6 +690,53 @@ export type Database = {
           },
         ]
       }
+      monitored_shares: {
+        Row: {
+          company_id: string
+          created_at: string
+          created_by: string | null
+          enabled: boolean
+          id: string
+          name: string
+          path: string
+          scan_interval_seconds: number | null
+          target_device_ids: string[]
+          updated_at: string
+        }
+        Insert: {
+          company_id: string
+          created_at?: string
+          created_by?: string | null
+          enabled?: boolean
+          id?: string
+          name: string
+          path: string
+          scan_interval_seconds?: number | null
+          target_device_ids?: string[]
+          updated_at?: string
+        }
+        Update: {
+          company_id?: string
+          created_at?: string
+          created_by?: string | null
+          enabled?: boolean
+          id?: string
+          name?: string
+          path?: string
+          scan_interval_seconds?: number | null
+          target_device_ids?: string[]
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "monitored_shares_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       usb_blocked_devices: {
         Row: {
           blocked_by: string | null
