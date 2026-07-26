@@ -98,12 +98,18 @@ def fetch_share_paths():
 
 
 def write_csv(rows):
+    # One file per day, appended to across the whole day, rather than a new
+    # file every poll cycle — under real load that would produce thousands of
+    # tiny files (e.g. one every 60s, all day, every day). Still timestamp-
+    # named as requested, just at day granularity instead of per-batch.
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d")
     out_path = os.path.join(OUTPUT_DIR, f"events_{stamp}.csv")
-    with open(out_path, "w", newline="") as f:
+    is_new = not os.path.exists(out_path)
+    with open(out_path, "a", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(CSV_HEADERS)
+        if is_new:
+            writer.writerow(CSV_HEADERS)
         for row in rows:
             writer.writerow(row)
     return out_path

@@ -1,7 +1,7 @@
 import { AppLayout } from "@/components/layout/AppLayout";
 import { supabase } from "@/integrations/supabase/client";
 import { useState } from "react";
-import { Plus, Building2, X, Loader2, ChevronDown, ChevronUp, Layers, Trash2 } from "lucide-react";
+import { Plus, Building2, X, Loader2, ChevronDown, ChevronUp, Layers, Trash2, Copy, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -19,6 +19,14 @@ export default function AdminCompanies() {
   const [expandedCompany, setExpandedCompany] = useState<string | null>(null);
   const [newDeptName, setNewDeptName] = useState("");
   const [addingDept, setAddingDept] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const copyCompanyId = (id: string) => {
+    navigator.clipboard.writeText(id);
+    setCopiedId(id);
+    toast.success("Company ID copied");
+    setTimeout(() => setCopiedId((current) => (current === id ? null : current)), 1500);
+  };
 
   const { data: companies, isLoading } = useQuery({
     queryKey: ["admin-companies"],
@@ -41,13 +49,16 @@ export default function AdminCompanies() {
   const save = async () => {
     if (!form.name.trim()) return;
     setSaving(true);
-    const { error } = await supabase.from("companies").insert({ name: form.name.trim() });
+    const { data, error } = await supabase.from("companies").insert({ name: form.name.trim() }).select().single();
     setSaving(false);
     if (error) toast.error(error.message);
     else {
-      toast.success("Company created");
+      toast.success("Company created", {
+        description: `Company ID: ${data.id}`,
+      });
       setShowForm(false);
       setForm({ name: "" });
+      setExpandedCompany(data.id);
       queryClient.invalidateQueries({ queryKey: ["admin-companies"] });
       queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
     }
@@ -152,6 +163,28 @@ export default function AdminCompanies() {
 
                     {isExpanded && (
                       <div className="px-4 pb-4 pt-1 bg-muted/10 space-y-4">
+                        {/* Company ID */}
+                        <div className="space-y-1.5">
+                          <span className="text-xs font-semibold text-foreground">Company ID</span>
+                          <div className="flex items-center gap-2">
+                            <code className="flex-1 text-xs font-mono bg-card border border-border rounded-lg px-3 py-2 text-foreground overflow-x-auto">
+                              {c.id}
+                            </code>
+                            <Button
+                              variant="outline"
+                              size="icon"
+                              className="h-8 w-8 shrink-0"
+                              onClick={() => copyCompanyId(c.id)}
+                              title="Copy Company ID"
+                            >
+                              {copiedId === c.id ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
+                            </Button>
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            Use this as the <code className="bg-accent px-1 py-0.5 rounded">company_id</code> value in an agent's config.json.
+                          </p>
+                        </div>
+
                         {/* Logo section */}
                         <div className="space-y-1.5">
                           <div className="flex items-center gap-2">
