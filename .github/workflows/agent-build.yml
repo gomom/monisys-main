@@ -1,0 +1,56 @@
+# Builds the agent installers on real Windows and macOS runners (PyInstaller cannot
+# cross-compile). Run it from the Actions tab, or push a tag like agent-v1.0.0.
+name: Build agent installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["agent-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build
+        working-directory: agent
+        run: powershell -ExecutionPolicy Bypass -File build_windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monisys-agent-windows-x64
+          path: agent/dist/MoniSysAgent-Setup-*.exe
+          if-no-files-found: error
+
+  macos:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-14   # Apple silicon
+            arch: arm64
+          - runner: macos-13   # Intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        working-directory: agent
+        env:
+          PYTHON: python
+        run: ./build_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monisys-agent-macos-${{ matrix.arch }}
+          path: agent/dist/MoniSysAgent-*.pkg
+          if-no-files-found: error

@@ -1,0 +1,100 @@
+{
+  "_comment": "Shared redaction test vectors. Checked by src/test/systemLogs.test.ts (redact.ts), by the database function public.log_redact (checked on the test stack) and by monisys_agent/redact.py (tests/test_redact.py, using a copy of this file at tests/redact_vectors.json). Change all three together.",
+  "vectors": [
+    {
+      "name": "plain text untouched",
+      "in": "Upload failed after 3 attempts (status 503)",
+      "out": "Upload failed after 3 attempts (status 503)"
+    },
+    {
+      "name": "jwt",
+      "in": "session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk expired",
+      "out": "session [jwt] expired"
+    },
+    {
+      "name": "bearer token",
+      "in": "Authorization: Bearer abc.DEF-123_xyz~/+=",
+      "out": "Authorization: Bearer [redacted]"
+    },
+    {
+      "name": "bearer jwt",
+      "in": "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+      "out": "Bearer [jwt]"
+    },
+    {
+      "name": "x-api-key header",
+      "in": "x-api-key: msk_live_9f8e7d6c5b4a",
+      "out": "x-api-key: [redacted]"
+    },
+    {
+      "name": "x-api-key json",
+      "in": "{\"x-api-key\": \"abcd1234efgh5678\"}",
+      "out": "{\"x-api-key\": \"[redacted]\"}"
+    },
+    {
+      "name": "agent key anywhere",
+      "in": "key msk_AbCdEfGhIjKlMnOpQrStUv was revoked",
+      "out": "key msk_[redacted] was revoked"
+    },
+    {
+      "name": "password pair",
+      "in": "login password=hunter2&user=bob",
+      "out": "login password=[redacted]&user=bob"
+    },
+    {
+      "name": "token pair json",
+      "in": "{\"access_token\":\"t0k3n\",\"ok\":true}",
+      "out": "{\"access_token\":\"[redacted]\",\"ok\":true}"
+    },
+    {
+      "name": "api_key pair",
+      "in": "api_key: s3cr3t, retry",
+      "out": "api_key: [redacted], retry"
+    },
+    {
+      "name": "secret pair case",
+      "in": "SECRET = 'xyz'",
+      "out": "SECRET = '[redacted]'"
+    },
+    {
+      "name": "url query string",
+      "in": "GET https://monisys.example.com/functions/v1/agent-ingest?key=abc&x=1 failed",
+      "out": "GET https://monisys.example.com/functions/v1/agent-ingest?[redacted] failed"
+    },
+    {
+      "name": "url without query",
+      "in": "POST https://monisys.example.com/functions/v1/agent-ingest timed out",
+      "out": "POST https://monisys.example.com/functions/v1/agent-ingest timed out"
+    },
+    {
+      "name": "email",
+      "in": "SMTP rejected recipient jane.doe+ops@example.co.uk",
+      "out": "SMTP rejected recipient [email]"
+    },
+    {
+      "name": "several at once",
+      "in": "user bob@example.com token=abc Bearer xyz https://h.example/a?b=c",
+      "out": "user [email] token=[redacted] Bearer [redacted] https://h.example/a?[redacted]"
+    },
+    {
+      "name": "windows home folder",
+      "in": "File \"C:\\Users\\jdoe\\AppData\\Local\\MoniSys\\agent.py\", line 12",
+      "out": "File \"C:\\Users\\[user]\\AppData\\Local\\MoniSys\\agent.py\", line 12"
+    },
+    {
+      "name": "windows home folder lower case",
+      "in": "open c:\\users\\Jane.Doe\\Desktop failed",
+      "out": "open c:\\users\\[user]\\Desktop failed"
+    },
+    {
+      "name": "mac and linux home folders",
+      "in": "/Users/jdoe/Library/x and /home/jdoe/.config/y",
+      "out": "/Users/[user]/Library/x and /home/[user]/.config/y"
+    },
+    {
+      "name": "other paths untouched",
+      "in": "C:\\Program Files\\MoniSys\\agent.exe and /usr/lib/x",
+      "out": "C:\\Program Files\\MoniSys\\agent.exe and /usr/lib/x"
+    }
+  ]
+}

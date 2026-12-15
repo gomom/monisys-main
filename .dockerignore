@@ -1,0 +1,16 @@
+# Keep the build context small and secret-free.
+node_modules
+dist
+.vite-cache
+.env
+.env.*
+!.env.example
+deploy/.env
+deploy/volumes
+release
+agent/build
+agent/dist
+**/__pycache__
+test-results
+playwright-report
+*.log

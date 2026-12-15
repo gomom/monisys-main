@@ -1,0 +1,7 @@
+# Runtime dependencies bundled into the Windows build (Python 3.12, x64).
+requests==2.32.3
+psutil==6.1.1
+pillow==11.1.0
+watchdog==6.0.0
+pywin32==308
+WMI==1.5.1

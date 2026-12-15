@@ -1,0 +1,7 @@
+project_id = "ppulzyvcplmaykutsybj"
+
+[functions.agent-ingest]
+verify_jwt = false
+
+[functions.storage-ingest]
+verify_jwt = false

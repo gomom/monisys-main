@@ -1,0 +1,14 @@
+# Automatic HTTPS (Let's Encrypt). Both domains must resolve to this host and ports 80/443
+# must be reachable from the internet. Then set SITE_URL=https://{WEB_DOMAIN} and
+# API_EXTERNAL_URL=https://{API_DOMAIN} in .env and restart web + auth.
+{$WEB_DOMAIN} {
+	encode gzip
+	reverse_proxy {$WEB_UPSTREAM}
+}
+
+{$API_DOMAIN} {
+	request_body {
+		max_size 50MB
+	}
+	reverse_proxy {$GATEWAY_UPSTREAM}
+}
