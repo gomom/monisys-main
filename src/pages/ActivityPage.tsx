@@ -1,18 +1,17 @@
 import { AppLayout } from "@/components/layout/AppLayout";
 import { supabase } from "@/integrations/supabase/client";
-import { resolveScreenshotUrl } from "@/lib/runtime-config";
 import { useEffect, useState, useMemo } from "react";
 import {
   Monitor, Globe, Clock, Activity, Camera, FileText,
   Keyboard, MousePointer2, LogIn, LogOut,
-  AppWindow, ImageOff, User, Heart, Usb, Loader2, Search
+  AppWindow, ImageOff, User, Heart, Usb, Loader2
 } from "lucide-react";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface TimelineEntry {
   id: string;
-  kind: "activity" | "app" | "website" | "screenshot" | "usb" | "heartbeat" | "file" | "search";
+  kind: "activity" | "app" | "website" | "screenshot" | "usb" | "heartbeat" | "file";
   ts: number; // epoch seconds
   userName: string;
   deviceId: string;
@@ -36,14 +35,12 @@ const categoryConfig: Record<string, { color: string; bg: string; border: string
   usb:          { color: "text-warning",          bg: "bg-warning/10",     border: "border-warning/20",     dot: "bg-warning" },
   heartbeat:    { color: "text-success",          bg: "bg-success/10",     border: "border-success/20",     dot: "bg-success" },
   file:         { color: "text-primary",          bg: "bg-primary/10",     border: "border-primary/20",     dot: "bg-primary" },
-  search:       { color: "text-chart-3",          bg: "bg-chart-3/10",     border: "border-chart-3/20",     dot: "bg-chart-3" },
 };
 
 function getKindIcon(entry: TimelineEntry): React.ElementType {
   if (entry.kind === "screenshot") return Camera;
   if (entry.kind === "app")        return Monitor;
   if (entry.kind === "website")    return Globe;
-  if (entry.kind === "search")     return Search;
   if (entry.kind === "usb")        return Usb;
   if (entry.kind === "heartbeat")  return Heart;
   if (entry.kind === "file")       return FileText;
@@ -61,7 +58,6 @@ function getCategory(entry: TimelineEntry): string {
   if (entry.kind === "usb") return "usb";
   if (entry.kind === "heartbeat") return "heartbeat";
   if (entry.kind === "file") return "file";
-  if (entry.kind === "search") return "search";
   if (entry.kind === "app") return entry.category || "app";
   if (entry.kind === "website") return entry.category || "website";
   return entry.category || "neutral";
@@ -135,6 +131,11 @@ const ActivityPage = () => {
         supabase.from("events").select("*").order("ts", { ascending: false }).limit(500),
         supabase.from("screenshots").select("*").order("ts", { ascending: false }).limit(50),
       ]);
+      if (eventsRes.error) console.error("Failed to load events:", eventsRes.error.message);
+      if (ssRes.error) console.error("Failed to load screenshots:", ssRes.error.message);
+
+      // Evidence images are not loaded here: viewing goes through the audited Screenshots page.
+      const screenshotRows = ssRes.data ?? [];
 
       const all: TimelineEntry[] = [];
 
@@ -158,29 +159,7 @@ const ActivityPage = () => {
             break;
           case "file":
             kind = "file";
-            {
-              const fileAction = (data.action as string) || "change";
-              const fileName = (data.file_name as string) || (data.path as string) || "file";
-              if (fileAction === "downloaded") {
-                detail = `Downloaded: ${fileName}${data.browser_name ? ` (${data.browser_name})` : ""}`;
-              } else if (fileAction === "uploaded") {
-                detail = `Uploaded: ${fileName}${data.browser_name ? ` via ${data.browser_name}` : ""}`;
-              } else if (fileAction === "opened") {
-                detail = `Opened: ${fileName}${data.opened_by ? ` (${data.opened_by})` : ""}`;
-              } else if (fileAction === "renamed") {
-                detail = `Renamed: ${data.old_name || "?"} → ${(data.file_name as string) || "?"}`;
-              } else {
-                detail = `${fileAction}: ${(data.path as string) || fileName}`;
-              }
-            }
-            break;
-          case "search_query":
-            kind = "search";
-            detail = `Searched: "${data.query || "?"}" (${data.engine || data.browser || "browser"})`;
-            break;
-          case "app_install":
-            kind = "app";
-            detail = `${(data.action as string) === "uninstall" ? "Uninstalled" : "Installed"}: ${data.target || data.installer || "app"}`;
+            detail = `${data.action || "change"}: ${data.path || data.file_name || "file"}`;
             break;
           case "usb":
             kind = "usb";
@@ -207,7 +186,7 @@ const ActivityPage = () => {
         });
       }
 
-      for (const s of ssRes.data || []) {
+      for (const s of screenshotRows) {
         all.push({
           id: `ss-${s.id}`,
           kind: "screenshot",
@@ -216,7 +195,7 @@ const ActivityPage = () => {
           deviceId: s.device_id,
           category: "screenshot",
           detail: "Screenshot captured",
-          imageUrl: resolveScreenshotUrl(s.image_url),
+          imageUrl: null,
         });
       }
 
@@ -265,7 +244,6 @@ const ActivityPage = () => {
     { key: "usb",        label: "USB",         Icon: Usb },
     { key: "screenshot", label: "Screenshots", Icon: Camera },
     { key: "heartbeat",  label: "Heartbeat",   Icon: Heart },
-    { key: "search",     label: "Searches",    Icon: Search },
   ];
 
   const stats = useMemo(() => [

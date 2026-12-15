@@ -39,7 +39,7 @@ export default function AdminInvitations() {
       const { error } = await supabase.from("invitations").insert({
         email: inviteEmail.trim().toLowerCase(),
         company_id: profile.company_id,
-        role: inviteRole as "admin" | "manager" | "viewer",
+        role: inviteRole as "admin" | "manager" | "viewer" | "employee",
         invited_by: user?.id ?? "",
       });
       if (error) throw error;
@@ -68,16 +68,17 @@ export default function AdminInvitations() {
   });
 
   return (
-    <AppLayout title="Admin — Invitations" subtitle="Send and manage team invitations">
+    <AppLayout title="Invitations" subtitle="Send and manage team invitations">
       <div className="space-y-4">
-        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Admin Panel</Link>
+        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Settings</Link>
 
         <div className="flex items-center gap-3 flex-wrap">
           <Input placeholder="Email address..." type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} className="max-w-sm h-8 text-xs" />
           <Select value={inviteRole} onValueChange={setInviteRole}>
-            <SelectTrigger className="w-32 h-8 text-xs"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-36 h-8 text-xs"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="viewer">Viewer</SelectItem>
+              <SelectItem value="employee">Employee</SelectItem>
               <SelectItem value="manager">Manager</SelectItem>
               <SelectItem value="admin">Admin</SelectItem>
             </SelectContent>

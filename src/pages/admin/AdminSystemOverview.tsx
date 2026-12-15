@@ -60,7 +60,7 @@ export default function AdminSystemOverview() {
   return (
     <AppLayout title="System Overview" subtitle="Platform features, architecture, and documentation">
       <div className="space-y-6 max-w-4xl">
-        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Admin Panel</Link>
+        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Settings</Link>
 
         {/* Hero banner */}
         <div className="bg-card border border-primary/25 rounded-xl p-5 shadow-card">

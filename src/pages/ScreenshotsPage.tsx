@@ -1,6 +1,6 @@
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useScreenshots } from "@/hooks/useSupabaseData";
-import { Camera, Loader2, X, ChevronLeft, ChevronRight, Download, Maximize2, Filter, User, Monitor, Trash2, CheckSquare, Square, AppWindow } from "lucide-react";
+import { Camera, Loader2, X, ChevronLeft, ChevronRight, Maximize2, Filter, User, Monitor, Trash2, CheckSquare, Square, AppWindow } from "lucide-react";
 import { useState, useCallback, useEffect, useMemo } from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -8,9 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { supabase } from "@/integrations/supabase/client";
-import { resolveScreenshotUrl } from "@/lib/runtime-config";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { EvidenceImage } from "@/components/evidence/EvidenceImage";
 
 const BROWSER_NAMES = [
   "chrome", "firefox", "safari", "edge", "opera", "brave", "vivaldi", "arc",
@@ -24,7 +24,7 @@ function isBrowser(appName: string): boolean {
 }
 
 // Fetch app_usage + web_activity events to match with screenshots
-function useAppEventsForScreenshots(screenshots: any[] | undefined) {
+function useAppEventsForScreenshots(screenshots: { id: string; device_id: string; ts: number }[] | undefined) {
   return useQuery({
     queryKey: ["screenshot-app-events", screenshots?.length],
     enabled: !!screenshots && screenshots.length > 0,
@@ -108,7 +108,7 @@ const ScreenshotsPage = () => {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const allItems = screenshots ?? [];
+  const allItems = useMemo(() => screenshots ?? [], [screenshots]);
   const users = useMemo(() => [...new Set(allItems.map(s => s.username).filter(Boolean))], [allItems]);
   const devices = useMemo(() => [...new Set(allItems.map(s => s.device_id).filter(Boolean))], [allItems]);
 
@@ -173,8 +173,8 @@ const ScreenshotsPage = () => {
       setSelected(new Set());
       setSelectMode(false);
       if (lightboxIndex !== null) closeLightbox();
-    } catch (err: any) {
-      toast.error(err.message || "Failed to delete");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error && err.message ? err.message : "Failed to delete");
     } finally {
       setDeleting(false);
       setDeleteTarget(null);
@@ -275,11 +275,8 @@ const ScreenshotsPage = () => {
               )}
 
               <div className="aspect-video bg-accent flex items-center justify-center relative overflow-hidden">
-                {ss.image_url ? (
-                  <img src={resolveScreenshotUrl(ss.image_url)!} alt={`Screenshot from ${ss.username ?? ss.device_id}`} className="w-full h-full object-cover" loading="lazy" />
-                ) : (
-                  <Camera className="h-8 w-8 text-muted-foreground/30" />
-                )}
+                {/* Images load only on an explicit, audited request (evidence-url). */}
+                <EvidenceImage screenshotId={ss.id} alt={`Screenshot from ${ss.username ?? ss.device_id}`} className="w-full h-full" compact />
                 {!selectMode && (
                   <div className="absolute inset-0 bg-foreground/0 group-hover:bg-foreground/5 transition-colors flex items-center justify-center">
                     <Maximize2 className="h-6 w-6 text-foreground/0 group-hover:text-foreground/60 transition-colors drop-shadow-lg" />
@@ -343,13 +340,6 @@ const ScreenshotsPage = () => {
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
-                  {current.image_url && (
-                    <a href={resolveScreenshotUrl(current.image_url)!} target="_blank" rel="noopener noreferrer"
-                      className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent transition-colors text-muted-foreground hover:text-foreground"
-                      onClick={(e) => e.stopPropagation()}>
-                      <Download className="h-4 w-4" />
-                    </a>
-                  )}
                   <button onClick={closeLightbox} className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent transition-colors text-muted-foreground hover:text-foreground">
                     <X className="h-4 w-4" />
                   </button>
@@ -362,14 +352,9 @@ const ScreenshotsPage = () => {
                     <ChevronLeft className="h-6 w-6" />
                   </button>
                 )}
-                {current.image_url ? (
-                  <img src={resolveScreenshotUrl(current.image_url)!} alt={`Screenshot from ${current.username ?? current.device_id}`}
-                    className="max-w-full max-h-[calc(98vh-64px)] object-contain rounded-lg" />
-                ) : (
-                  <div className="flex items-center justify-center h-64 w-96 bg-accent rounded-lg">
-                    <Camera className="h-12 w-12 text-muted-foreground/30" />
-                  </div>
-                )}
+                <EvidenceImage key={current.id} screenshotId={current.id} allowDownload
+                  alt={`Screenshot from ${current.username ?? current.device_id}`}
+                  className="max-w-full max-h-[calc(98vh-64px)] min-h-64 min-w-96 rounded-lg bg-accent" />
                 {lightboxIndex !== null && lightboxIndex < items.length - 1 && (
                   <button onClick={(e) => { e.stopPropagation(); goNext(); }}
                     className="absolute right-2 sm:right-4 z-10 flex h-12 w-12 items-center justify-center rounded-full bg-background/80 border border-border/50 hover:bg-accent transition-colors text-muted-foreground hover:text-foreground shadow-lg">

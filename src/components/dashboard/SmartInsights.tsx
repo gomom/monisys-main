@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatDistanceToNow } from "date-fns";
+import { isDeviceOnline } from "@/lib/deviceStatus";
 
 type InsightLevel = "critical" | "warning" | "positive" | "info";
 
@@ -96,7 +97,8 @@ export function SmartInsights(props: SmartInsightsProps) {
   const { data: devices } = useQuery({
     queryKey: ["smart-devices"],
     queryFn: async () => {
-      const { data } = await supabase.from("devices").select("device_id, status, last_seen, os, username");
+      const { data, error } = await supabase.from("devices").select("device_id, status, last_seen, os, username");
+      if (error) throw error;
       return data ?? [];
     },
     staleTime: 30_000,
@@ -105,12 +107,13 @@ export function SmartInsights(props: SmartInsightsProps) {
   const { data: unresolvedAlerts } = useQuery({
     queryKey: ["smart-alerts-unresolved"],
     queryFn: async () => {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("alerts")
         .select("id, severity, type, message, created_at")
         .eq("resolved", false)
         .order("created_at", { ascending: false })
         .limit(50);
+      if (error) throw error;
       return data ?? [];
     },
     staleTime: 30_000,
@@ -119,10 +122,11 @@ export function SmartInsights(props: SmartInsightsProps) {
   const { data: activeSessions } = useQuery({
     queryKey: ["smart-active-sessions"],
     queryFn: async () => {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("sessions")
         .select("id, status, username, device_id, last_activity, idle_time_seconds, login_time")
         .in("status", ["active", "idle"]);
+      if (error) throw error;
       return data ?? [];
     },
     staleTime: 30_000,
@@ -131,7 +135,8 @@ export function SmartInsights(props: SmartInsightsProps) {
   const { data: appRules } = useQuery({
     queryKey: ["smart-app-rules-count"],
     queryFn: async () => {
-      const { count } = await supabase.from("app_rules").select("*", { count: "exact", head: true });
+      const { count, error } = await supabase.from("app_rules").select("*", { count: "exact", head: true });
+      if (error) throw error;
       return count ?? 0;
     },
     staleTime: 60_000,
@@ -152,8 +157,8 @@ export function SmartInsights(props: SmartInsightsProps) {
     const users = Object.entries(userStats);
 
     // ── Infrastructure Health ──
-    const onlineDevices = devs.filter((d) => d.status === "online" || d.status === "active");
-    const offlineDevices = devs.filter((d) => d.status === "offline");
+    const onlineDevices = devs.filter((d) => isDeviceOnline(d));
+    const offlineDevices = devs.filter((d) => !isDeviceOnline(d));
     const totalDevices = devs.length;
 
     if (totalDevices > 0 && offlineDevices.length === totalDevices) {

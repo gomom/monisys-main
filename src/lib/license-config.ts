@@ -1,88 +1,22 @@
 /**
- * Licensing Configuration
- * Defines which features are available per plan tier.
+ * Licensing configuration for the UI. Rules (plans, features, validity) live in
+ * supabase/functions/_shared/license.ts so the edge functions enforce the same thing.
  */
+import { deviceUsageState, type LicensePlan, type LicenseStatus } from "../../supabase/functions/_shared/license";
 
-export type LicensePlan = "starter" | "pro" | "enterprise";
-export type LicenseStatus = "active" | "trial" | "expired" | "suspended";
-
-export interface License {
-  id: string;
-  company_id: string;
-  plan: LicensePlan;
-  status: LicenseStatus;
-  max_seats: number;
-  expires_at: string | null;
-  trial_ends_at: string | null;
-  serial_key?: string | null;
-  notes?: string | null;
-}
-
-export type FeatureKey =
-  | "Dashboard"
-  | "Users"
-  | "Activity Timeline"
-  | "App & Web Monitoring"
-  | "Productivity Analytics"
-  | "Screenshots"
-  | "Reports"
-  | "File Activity"
-  | "USB Activity"
-  | "Sessions"
-  | "Alerts"
-  | "Admin Panel"
-  | "Devices"
-  | "System Overview & Docs"
-  | "Agent API Docs"
-  | "Licenses";
-
-export const PLAN_FEATURES: Record<LicensePlan, FeatureKey[]> = {
-  starter: [
-    "Dashboard",
-    "Users",
-    "Activity Timeline",
-    "App & Web Monitoring",
-    "Alerts",
-    "Sessions",
-    "Admin Panel",
-    "Devices",
-  ],
-  pro: [
-    "Dashboard",
-    "Users",
-    "Activity Timeline",
-    "App & Web Monitoring",
-    "Productivity Analytics",
-    "Screenshots",
-    "Reports",
-    "File Activity",
-    "USB Activity",
-    "Sessions",
-    "Alerts",
-    "Admin Panel",
-    "Devices",
-    "System Overview & Docs",
-    "Agent API Docs",
-  ],
-  enterprise: [
-    "Dashboard",
-    "Users",
-    "Activity Timeline",
-    "App & Web Monitoring",
-    "Productivity Analytics",
-    "Screenshots",
-    "Reports",
-    "File Activity",
-    "USB Activity",
-    "Sessions",
-    "Alerts",
-    "Admin Panel",
-    "Devices",
-    "System Overview & Docs",
-    "Agent API Docs",
-    "Licenses",
-  ],
-};
+export {
+  LICENSE_PLANS,
+  LICENSE_STATUSES,
+  PLAN_FEATURES,
+  isLicensePlan,
+  isLicenseStatus,
+  isLicenseValid,
+  isPlanFeatureEnabled,
+  deviceUsageState,
+  normalizeLicenseKey,
+  LICENSE_KEY_PATTERN,
+} from "../../supabase/functions/_shared/license";
+export type { LicensePlan, LicenseStatus, FeatureKey, DeviceUsageState } from "../../supabase/functions/_shared/license";
 
 export const PLAN_LABELS: Record<LicensePlan, string> = {
   starter: "Starter",
@@ -96,6 +30,28 @@ export const PLAN_SEAT_DEFAULTS: Record<LicensePlan, number> = {
   enterprise: 9999,
 };
 
+export const MAX_DEVICES = 100_000;
+
+/** "" → null (use the plan's limit); a whole number 1–100,000 → that number; anything else → undefined. */
+export function parseDeviceLimit(raw: string): number | null | undefined {
+  const s = raw.trim();
+  if (s === "") return null;
+  const n = Number(s);
+  return /^\d+$/.test(s) && n >= 1 && n <= MAX_DEVICES ? n : undefined;
+}
+
+/** What to tell an admin about their device limit, or null while there is room. */
+export function deviceLimitNotice(used: number, max: number | null | undefined): string | null {
+  switch (deviceUsageState(used, max)) {
+    case "full":
+      return `All ${max} devices of your subscription are in use. New devices are refused until you remove one or upgrade.`;
+    case "over":
+      return `${used} devices are registered but your subscription allows ${max}. They keep working; new devices are refused until you are below ${max}.`;
+    default:
+      return null;
+  }
+}
+
 export const PLAN_COLORS: Record<LicensePlan, string> = {
   starter: "bg-muted text-muted-foreground",
   pro: "bg-primary/10 text-primary",
@@ -108,19 +64,3 @@ export const STATUS_COLORS: Record<LicenseStatus, string> = {
   expired: "bg-destructive/10 text-destructive",
   suspended: "bg-destructive/10 text-destructive",
 };
-
-export function isLicenseValid(license: License | null): boolean {
-  if (!license) return false;
-  if (license.status === "expired" || license.status === "suspended") return false;
-  if (license.status === "trial" && license.trial_ends_at) {
-    return new Date(license.trial_ends_at) > new Date();
-  }
-  if (license.status === "active" && license.expires_at) {
-    return new Date(license.expires_at) > new Date();
-  }
-  return true;
-}
-
-export function isPlanFeatureEnabled(plan: LicensePlan, feature: FeatureKey): boolean {
-  return PLAN_FEATURES[plan]?.includes(feature) ?? false;
-}

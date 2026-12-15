@@ -1,0 +1,299 @@
+# MoniSys @VERSION@: everything on one server, from ready-made images (no building, no downloads).
+# Start:   sh install.sh        Update: the same command, from the new version's folder.
+# Only the web console and the API are reachable from outside; the rest stays on the private network.
+#
+#  web        the console                       ${WEB_PORT} (3000)
+#  gateway    the API for browsers and agents   ${GATEWAY_PORT} (8000)
+#  bootstrap  runs once at every start: applies new database migrations, creates the first company
+#             and administrator. The services that need them start only after it succeeds.
+#  scheduler  sends notifications and deletes data past its retention period
+
+name: monisys
+
+x-db-env: &db-env
+  POSTGRES_HOST: ${POSTGRES_HOST:-db}
+  POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+  POSTGRES_DB: ${POSTGRES_DB:-postgres}
+
+# Container logs: rotated by Docker (at most 5 x 10 MB per container); logship reads these files.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+services:
+  db:
+    logging: *logging
+    image: monisys/db:@VERSION@
+    restart: unless-stopped
+    # Logging for System Status (deploy/logship): server errors, slow statements (1 s+), no statement
+    # text for failed requests and no bind parameters; %e adds the SQLSTATE so request errors
+    # (permissions, constraints) can be told apart from server problems.
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf", "-c", "log_min_messages=error",
+              "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse",
+              "-c", "log_min_duration_statement=1000", "-c", "log_parameter_max_length=0",
+              "-c", "log_line_prefix=%h %m [%p] %e %q%u@%d "]
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: 5432
+      POSTGRES_PORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?run install.sh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run install.sh}
+      JWT_SECRET: ${JWT_SECRET:?run install.sh}
+      JWT_EXP: ${JWT_EXPIRY:-3600}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - db-config:/etc/postgresql-custom
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  auth:
+    logging: *logging
+    image: supabase/gotrue:v2.177.0
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: ${API_EXTERNAL_URL:?set API_EXTERNAL_URL}/auth/v1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      GOTRUE_SITE_URL: ${SITE_URL:?set SITE_URL}
+      GOTRUE_URI_ALLOW_LIST: ${SITE_URL}/**
+      GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP:-true}
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: ${JWT_EXPIRY:-3600}
+      GOTRUE_JWT_SECRET: ${JWT_SECRET:?run install.sh}
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+      GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM:-false}
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:-}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-MoniSys}
+      GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9999/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rest:
+    logging: *logging
+    image: postgrest/postgrest:v12.2.12
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      PGRST_DB_SCHEMAS: public,storage,graphql_public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET:?run install.sh}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_APP_SETTINGS_JWT_SECRET: ${JWT_SECRET}
+      PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXPIRY:-3600}
+
+  realtime:
+    logging: *logging
+    image: supabase/realtime:v2.34.47
+    # Realtime derives its tenant from this host name; the gateway sends the same Host header.
+    hostname: realtime-dev.supabase-realtime
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      PORT: 4000
+      DB_HOST: ${POSTGRES_HOST:-db}
+      DB_PORT: ${POSTGRES_PORT:-5432}
+      DB_USER: supabase_admin
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?run install.sh}
+      DB_NAME: ${POSTGRES_DB:-postgres}
+      DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
+      DB_ENC_KEY: supabaserealtime
+      API_JWT_SECRET: ${JWT_SECRET:?run install.sh}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?run install.sh}
+      ERL_AFLAGS: -proto_dist inet_tcp
+      DNS_NODES: "''"
+      RLIMIT_NOFILE: "10000"
+      APP_NAME: realtime
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+
+  storage:
+    logging: *logging
+    image: supabase/storage-api:v1.25.7
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      ANON_KEY: ${ANON_KEY:?run install.sh}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY:?run install.sh}
+      POSTGREST_URL: ${REST_URL:-http://rest:3000}
+      PGRST_JWT_SECRET: ${JWT_SECRET:?run install.sh}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT:-52428800}
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: stub
+      REGION: stub
+      GLOBAL_S3_BUCKET: stub
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    volumes:
+      - storage-data:/var/lib/storage
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5000/status"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  functions:
+    logging: *logging
+    image: monisys/functions:@VERSION@
+    restart: unless-stopped
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+    environment:
+      SUPABASE_URL: ${GATEWAY_INTERNAL_URL:-http://gateway:8000}
+      SUPABASE_ANON_KEY: ${ANON_KEY:?run install.sh}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?run install.sh}
+      SUPABASE_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      JWT_SECRET: ${JWT_SECRET}
+      CRON_SECRET: ${CRON_SECRET:-}
+      INFRA_LOG_SECRET: ${INFRA_LOG_SECRET:-}
+      POLICY_SIGNING_KEY: ${POLICY_SIGNING_KEY:-}
+      POLICY_SIGNING_PUBLIC_KEY: ${POLICY_SIGNING_PUBLIC_KEY:-}
+      # Notifications (notify-run): the same SMTP server as auth emails; secrets stay in .env.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_ADMIN_EMAIL:-}
+      WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-false}
+      SITE_URL: ${SITE_URL:-}
+      # Shown (read-only) on Settings → Server address: the address agents must use.
+      API_EXTERNAL_URL: ${API_EXTERNAL_URL:-}
+
+  gateway:
+    logging: *logging
+    image: monisys/gateway:@VERSION@
+    restart: unless-stopped
+    depends_on:
+      auth: { condition: service_started }
+      rest: { condition: service_started }
+      realtime: { condition: service_started }
+      storage: { condition: service_started }
+      functions: { condition: service_started }
+    environment:
+      AUTH_URL: ${AUTH_URL:-http://auth:9999}
+      REST_URL: ${REST_URL:-http://rest:3000}
+      REALTIME_URL: ${REALTIME_URL:-http://realtime:4000}
+      STORAGE_URL: ${STORAGE_URL:-http://storage:5000}
+      FUNCTIONS_URL: ${FUNCTIONS_URL:-http://functions:9000}
+      SITE_URL: ${SITE_URL:?set SITE_URL}
+      CORS_EXTRA_ORIGIN: ${CORS_EXTRA_ORIGIN:--}
+    ports:
+      - "${PUBLIC_BIND_ADDR:-0.0.0.0}:${GATEWAY_PORT:-8000}:8000"
+
+  web:
+    logging: *logging
+    image: monisys/web:@VERSION@
+    restart: unless-stopped
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+    environment:
+      # The console's API URL. Default "same-origin": the web container proxies the API paths to
+      # the gateway, so sign-in keeps working when the server's address changes. Set WEB_API_URL
+      # to the gateway's public URL only when the gateway is not reachable as "gateway:8000".
+      API_EXTERNAL_URL: ${WEB_API_URL:-same-origin}
+      ANON_KEY: ${ANON_KEY:?run install.sh}
+    ports:
+      - "${PUBLIC_BIND_ADDR:-0.0.0.0}:${WEB_PORT:-3000}:80"
+
+  bootstrap:
+    logging: *logging
+    image: monisys/bootstrap:@VERSION@
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+      auth: { condition: service_healthy }
+      storage: { condition: service_healthy }
+    environment:
+      <<: *db-env
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run install.sh}
+      AUTH_URL: ${AUTH_URL:-http://auth:9999}
+      STORAGE_URL: ${STORAGE_URL:-http://storage:5000}
+      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?run install.sh}
+      SITE_URL: ${SITE_URL:-}
+      COMPANY_NAME: ${COMPANY_NAME:?set COMPANY_NAME}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?set ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run install.sh}
+
+  scheduler:
+    logging: *logging
+    image: monisys/bootstrap:@VERSION@
+    entrypoint: ["/bootstrap/scheduler.sh"]
+    restart: unless-stopped
+    depends_on:
+      gateway: { condition: service_healthy }
+    environment:
+      API_URL: ${GATEWAY_INTERNAL_URL:-http://gateway:8000}
+      CRON_SECRET: ${CRON_SECRET:?run install.sh}
+
+  # Optional automatic HTTPS for web + API: docker compose --profile tls up -d caddy
+  caddy:
+    logging: *logging
+    image: caddy:2.8-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    environment:
+      WEB_DOMAIN: ${WEB_DOMAIN:-}
+      API_DOMAIN: ${API_DOMAIN:-}
+      WEB_UPSTREAM: ${WEB_UPSTREAM:-web:80}
+      GATEWAY_UPSTREAM: ${GATEWAY_UPSTREAM:-gateway:8000}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro,z
+      - caddy-data:/data
+    ports:
+      - "80:80"
+      - "443:443"
+
+  # Ships warnings and errors of the containers above to System Status -> Logs (platform admins).
+  # Reads Docker's json-file logs read-only (no Docker socket). Set DOCKER_ROOT_DIR if Docker keeps
+  # its data elsewhere than /var/lib/docker; without INFRA_LOG_SECRET it stays idle.
+  logship:
+    image: monisys/logship:@VERSION@
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      INFRA_LOG_SECRET: ${INFRA_LOG_SECRET:-}
+      INFRA_LOG_URL: ${FUNCTIONS_URL:-http://functions:9000}/log-ingest-infra
+      DOCKER_CONTAINERS_DIR: /docker-containers
+      STATE_DIR: /state
+    volumes:
+      - ${DOCKER_ROOT_DIR:-/var/lib/docker}/containers:/docker-containers:ro
+      - logship-state:/state
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    depends_on: [functions]
+
+volumes:
+  logship-state:
+  db-data:
+  db-config:
+  storage-data:
+  caddy-data:

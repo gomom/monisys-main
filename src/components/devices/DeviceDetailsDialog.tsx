@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { LICENSE_QUERY_KEY } from "@/hooks/useLicense";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -16,13 +17,12 @@ import {
   Shield, Clock, Cpu, Globe, User, HardDrive, Layers, Building2, BarChart3
 } from "lucide-react";
 import { DeviceActivityTimeline } from "./DeviceActivityTimeline";
-import { NLETimeline } from "./NLETimeline";
-import { useDeviceStatuses, getStatusBadgeClasses, getStatusLabel, type ComputedStatus } from "@/hooks/useDeviceStatus";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel,
   AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger
 } from "@/components/ui/alert-dialog";
+import { deviceStatusLabel, isDeviceOnline } from "@/lib/deviceStatus";
 
 interface Device {
   id: string;
@@ -48,10 +48,8 @@ interface DeviceDetailsDialogProps {
 export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetailsDialogProps) {
   const { roles } = useAuth();
   const queryClient = useQueryClient();
-  const { statuses: deviceStatuses } = useDeviceStatuses();
   const isAdmin = roles.includes("admin");
   const isManager = roles.includes("manager");
-  const computedStatus: ComputedStatus = device ? (deviceStatuses[device.device_id]?.status ?? "offline") : "offline";
   const canManage = isAdmin || isManager;
   const [editing, setEditing] = useState(false);
   const [editUsername, setEditUsername] = useState("");
@@ -107,7 +105,7 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
       .from("devices")
       .update({
         username: editUsername || null,
-        company_id: editCompanyId === "none" ? null : editCompanyId,
+        ...(editCompanyId === "none" ? {} : { company_id: editCompanyId }),
         department_id: editDepartmentId === "none" ? null : editDepartmentId,
       })
       .eq("id", device.id);
@@ -129,6 +127,7 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
       toast.success("Device removed");
       onOpenChange(false);
       queryClient.invalidateQueries({ queryKey: ["devices"] });
+      queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
     }
   };
 
@@ -145,7 +144,7 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[850px] max-h-[90vh] p-0 gap-0 overflow-y-auto">
+      <DialogContent className="sm:max-w-[560px] max-h-[90vh] p-0 gap-0 overflow-y-auto">
         {/* Header */}
         <div className="bg-accent/50 p-6 border-b border-border">
           <DialogHeader>
@@ -156,22 +155,23 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
                 </div>
                 <div>
                   <DialogTitle className="text-lg font-bold font-mono">{device.device_id}</DialogTitle>
-                  <DialogDescription className="sr-only">
-                    Device details, monitoring timeline, and remote actions for {device.device_id}.
-                  </DialogDescription>
                   <p className="text-sm text-muted-foreground mt-0.5">{device.os ?? "Unknown OS"}</p>
                 </div>
               </div>
               <Badge
                 variant="outline"
-                className={cn("text-xs border px-3 py-1", getStatusBadgeClasses(computedStatus))}
+                className={cn(
+                  "text-xs border px-3 py-1",
+                  isDeviceOnline(device)
+                    ? "bg-success/10 text-success border-success/20"
+                    : "bg-muted text-muted-foreground border-border"
+                )}
               >
                 <div className={cn(
                   "h-2 w-2 rounded-full mr-1.5",
-                  computedStatus === "active" ? "bg-emerald-500" :
-                  computedStatus === "idle" ? "bg-amber-500" : "bg-muted-foreground"
+                  isDeviceOnline(device) ? "bg-success" : "bg-muted-foreground"
                 )} />
-                {getStatusLabel(computedStatus)}
+                {deviceStatusLabel(device)}
               </Badge>
             </div>
           </DialogHeader>
@@ -182,11 +182,8 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
             <TabsTrigger value="details" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-4 py-2.5 text-xs">
               Details
             </TabsTrigger>
-            <TabsTrigger value="nle-timeline" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-4 py-2.5 text-xs">
-              Timeline
-            </TabsTrigger>
             <TabsTrigger value="timeline" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-4 py-2.5 text-xs">
-              Activity
+              Timeline
             </TabsTrigger>
             {canManage && (
               <TabsTrigger value="actions" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-4 py-2.5 text-xs">
@@ -220,7 +217,6 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
                       <SelectValue placeholder="Select company" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">Unassigned</SelectItem>
                       {(companies ?? []).map((c) => (
                         <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
                       ))}
@@ -271,12 +267,7 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
             </div>
           </TabsContent>
 
-          {/* NLE Timeline Tab */}
-          <TabsContent value="nle-timeline" className="p-5 mt-0">
-            <NLETimeline deviceId={device.device_id} />
-          </TabsContent>
-
-          {/* Activity Summary Tab */}
+          {/* Timeline Tab */}
           <TabsContent value="timeline" className="p-5 mt-0">
             <DeviceActivityTimeline deviceId={device.device_id} hours={24} />
           </TabsContent>
@@ -300,7 +291,7 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
               <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
                 <h4 className="text-sm font-semibold text-destructive mb-1">Remove Device</h4>
                 <p className="text-xs text-muted-foreground mb-3">
-                  Permanently remove this device and all its associated data. This action cannot be undone.
+                  Remove this device from the inventory and free its subscription slot.
                 </p>
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
@@ -312,7 +303,8 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
                     <AlertDialogHeader>
                       <AlertDialogTitle>Remove device "{device.device_id}"?</AlertDialogTitle>
                       <AlertDialogDescription>
-                        This will permanently delete the device record and its monitoring data. The agent will need to be reinstalled to reconnect.
+                        This frees one device slot of your subscription. Uninstall the agent first: while it runs, it registers
+                        again at its next check-in if a slot is free.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -332,7 +324,7 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
   );
 }
 
-function InfoItem({ icon: Icon, label, value, mono }: { icon: any; label: string; value: string; mono?: boolean }) {
+function InfoItem({ icon: Icon, label, value, mono }: { icon: React.ElementType; label: string; value: string; mono?: boolean }) {
   return (
     <div className="rounded-lg bg-accent/50 p-3">
       <div className="flex items-center gap-1.5 mb-1">
@@ -344,7 +336,7 @@ function InfoItem({ icon: Icon, label, value, mono }: { icon: any; label: string
   );
 }
 
-function ActionButton({ icon: Icon, label, description, onClick }: { icon: any; label: string; description: string; onClick: () => void }) {
+function ActionButton({ icon: Icon, label, description, onClick }: { icon: React.ElementType; label: string; description: string; onClick: () => void }) {
   return (
     <button
       onClick={onClick}

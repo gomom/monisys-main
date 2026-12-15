@@ -1,30 +1,13 @@
-import {
-  LayoutDashboard,
-  Users,
-  Monitor,
-  Camera,
-  AlertTriangle,
-  Settings,
-  Shield,
-  ChevronLeft,
-  FileText,
-  UserCog,
-  BookOpen,
-  BarChart3,
-  HardDrive,
-  Globe,
-  Timer,
-  Usb,
-  Clock,
-  HeartPulse,
-  Package,
-  FolderTree,
-} from "lucide-react";
+import { Camera, ChevronLeft, ScrollText, Settings, Shield, ShieldCheck, UserRound, Users, BookOpen } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useLocation } from "react-router-dom";
 import { useDevices } from "@/hooks/useSupabaseData";
 import { useAuth } from "@/hooks/useAuth";
+import { useMyProfile } from "@/hooks/useMyProfile";
+import { canViewMonitoring, isStaff } from "@/lib/roles";
 import { useBranding } from "@/hooks/useBranding";
+import { useLicense } from "@/hooks/useLicense";
+import { dedupeByUrl, MONITORING_NAV_SECTIONS, navItemAllowed, type NavItem } from "@/components/layout/navConfig";
 import {
   Sidebar,
   SidebarContent,
@@ -38,33 +21,32 @@ import {
   SidebarFooter,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { isDeviceOnline } from "@/lib/deviceStatus";
 
-const mainNavItems = [
-  { title: "Dashboard", url: "/", icon: LayoutDashboard },
-  { title: "Sessions", url: "/sessions", icon: Timer },
-  { title: "Devices", url: "/devices", icon: Monitor },
-  { title: "Activity Timeline", url: "/activity", icon: Clock },
-  { title: "File Activity", url: "/storage-activity", icon: HardDrive },
-  { title: "Storage Monitoring", url: "/storage-monitoring", icon: FolderTree },
-  { title: "USB Activity", url: "/usb-activity", icon: Usb },
-  { title: "APPs & Web Monitoring", url: "/app-monitoring", icon: Globe },
-  { title: "Software Installs", url: "/software-installs", icon: Package },
-  { title: "Screenshots", url: "/screenshots", icon: Camera },
-  { title: "Alerts", url: "/alerts", icon: AlertTriangle },
-  { title: "Productivity", url: "/productivity", icon: BarChart3 },
-  { title: "Reports", url: "/reports", icon: FileText },
-  { title: "Attendance", url: "/attendance", icon: Clock },
-  { title: "Agent Health", url: "/agent-health", icon: HeartPulse },
+const myNavItem: NavItem = { title: "My activity", url: "/me", icon: UserRound };
+
+const adminNavItems: NavItem[] = [
+  { title: "Settings", url: "/admin", icon: Settings },
 ];
 
-const adminNavItems = [
-  { title: "Admin", url: "/admin", icon: UserCog },
+// Governance pages for roles that are not admin/manager (admins reach them from /admin too).
+const auditorNavItems: NavItem[] = [
+  { title: "Audit Log", url: "/admin/audit", icon: ScrollText },
+  { title: "DLP Policies", url: "/admin/policies", icon: ShieldCheck },
+  // Auditors get only the Logs view of System Status (read-only).
+  { title: "System logs", url: "/admin/system-status", icon: ScrollText },
+];
+const analystNavItems: NavItem[] = [
+  { title: "DLP Policies", url: "/admin/policies", icon: ShieldCheck },
 ];
 
-const managerNavItems = [
-  { title: "Users", url: "/users", icon: Users },
-  { title: "Docs", url: "/docs", icon: BookOpen },
-  { title: "Settings", url: "/settings", icon: Settings },
+const managerNavItems: NavItem[] = [
+  { title: "Users", url: "/users", icon: Users, feature: "Users" },
+  { title: "Docs", url: "/docs", icon: BookOpen, feature: "System Overview & Docs" },
+];
+// Managers' own settings: screenshot policies, pauses and retention (admins reach it from Settings).
+const managerOnlyNavItems: NavItem[] = [
+  { title: "Screenshots & retention", url: "/admin/evidence", icon: Camera },
 ];
 
 export function AppSidebar() {
@@ -74,12 +56,25 @@ export function AppSidebar() {
   const { data: devices } = useDevices();
   const { roles } = useAuth();
   const { branding } = useBranding();
+  const { data: license } = useLicense();
+  const allowed = (item: NavItem) => navItemAllowed(item, license);
   const isAdmin = roles.includes("admin");
   const isManager = roles.includes("manager");
-  const onlineCount = (devices ?? []).filter((d) => d.status === "online").length;
+  const isAuditor = roles.includes("auditor");
+  const isAnalyst = roles.includes("analyst");
+  const onlineCount = (devices ?? []).filter((d) => isDeviceOnline(d)).length;
+  const staff = isStaff(roles);
+  const monitoring = canViewMonitoring(roles);
+  const me = useMyProfile();
+  const showMine = !staff || !!me.data;
+  // Plan-allowed sections, each destination once; empty sections are dropped.
+  const seenUrls = new Set<string>();
+  const monitoringSections = MONITORING_NAV_SECTIONS
+    .map((section) => ({ label: section.label, items: dedupeByUrl(section.items.filter(allowed), seenUrls) }))
+    .filter((section) => section.items.length > 0);
 
-  const renderNavItem = (item: { title: string; url: string; icon: React.ElementType }) => {
-    const isActive = item.url === "/" ? location.pathname === "/" : location.pathname.startsWith(item.url);
+  const renderNavItem = (item: NavItem) => {
+    const isActive = item.url === "/" ? location.pathname === "/" : location.pathname === item.url || location.pathname.startsWith(`${item.url}/`);
     return (
       <SidebarMenuItem key={item.title}>
         <SidebarMenuButton asChild isActive={isActive} tooltip={item.title}>
@@ -116,6 +111,8 @@ export function AppSidebar() {
           )}
           {!collapsed && (
             <button
+              type="button"
+              aria-label="Collapse sidebar"
               onClick={toggleSidebar}
               className="ml-auto rounded-md p-1 text-sidebar-muted hover:text-sidebar-foreground hover:bg-sidebar-accent transition-colors"
             >
@@ -126,15 +123,28 @@ export function AppSidebar() {
       </SidebarHeader>
 
       <SidebarContent className="px-2">
-        <SidebarGroup>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {mainNavItems.map(renderNavItem)}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {showMine && (
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>{renderNavItem(myNavItem)}</SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
 
-        {(isAdmin || isManager) && (
+        {monitoring && monitoringSections.map((section) => (
+          <SidebarGroup key={section.label} className="py-1">
+            {!collapsed && (
+              <SidebarGroupLabel className="text-[10px] font-semibold text-sidebar-muted uppercase tracking-widest px-3">
+                {section.label}
+              </SidebarGroupLabel>
+            )}
+            <SidebarGroupContent>
+              <SidebarMenu aria-label={section.label}>{section.items.map(renderNavItem)}</SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ))}
+
+        {(isAdmin || isManager || isAuditor || isAnalyst) && (
           <SidebarGroup>
             {!collapsed && (
               <SidebarGroupLabel className="text-[10px] font-semibold text-sidebar-muted uppercase tracking-widest px-3">
@@ -143,8 +153,11 @@ export function AppSidebar() {
             )}
             <SidebarGroupContent>
               <SidebarMenu>
-                {isAdmin && adminNavItems.map(renderNavItem)}
-                {(isAdmin || isManager) && managerNavItems.map(renderNavItem)}
+                {isAdmin && adminNavItems.filter(allowed).map(renderNavItem)}
+                {(isAdmin || isManager) && managerNavItems.filter(allowed).map(renderNavItem)}
+                {!isAdmin && isManager && managerOnlyNavItems.filter(allowed).map(renderNavItem)}
+                {!isAdmin && isAuditor && auditorNavItems.filter(allowed).map(renderNavItem)}
+                {!isAdmin && !isAuditor && isAnalyst && analystNavItems.filter(allowed).map(renderNavItem)}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
@@ -152,7 +165,7 @@ export function AppSidebar() {
       </SidebarContent>
 
       <SidebarFooter className="p-4">
-        {!collapsed && (
+        {!collapsed && monitoring && (
           <div className="rounded-lg bg-sidebar-accent p-3">
             <div className="flex items-center gap-2">
               <div className={`h-2 w-2 ${onlineCount > 0 ? "status-online" : "status-offline"}`} />

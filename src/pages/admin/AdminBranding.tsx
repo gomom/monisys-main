@@ -29,9 +29,9 @@ function hslToHex(hslStr: string): string {
 function hexToHsl(hex: string): string {
   const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
   if (!result) return "217 91% 60%";
-  let r = parseInt(result[1], 16) / 255;
-  let g = parseInt(result[2], 16) / 255;
-  let b = parseInt(result[3], 16) / 255;
+  const r = parseInt(result[1], 16) / 255;
+  const g = parseInt(result[2], 16) / 255;
+  const b = parseInt(result[3], 16) / 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b);
   let h = 0, s = 0;
   const l = (max + min) / 2;
@@ -81,19 +81,19 @@ function ColorField({ label, value, onChange }: ColorFieldProps) {
 }
 
 export default function AdminBranding() {
-  const { roles } = useAuth();
+  const { roles, profile } = useAuth();
   const isAdmin = roles.includes("admin");
-  const { branding, isLoading } = useBranding();
+  const { branding, isLoading, data: loadedBranding, error: brandingError } = useBranding();
   const queryClient = useQueryClient();
   const [form, setForm] = useState<BrandingSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
 
+  // Seed the form only from the loaded row; `branding` falls back to defaults (id "")
+  // while loading, and saving that would update zero rows.
   useEffect(() => {
-    if (branding && !form) {
-      setForm({ ...branding });
-    }
-  }, [branding]);
+    if (loadedBranding) setForm((f) => f ?? { ...loadedBranding });
+  }, [loadedBranding]);
 
   if (!isAdmin) {
     return (
@@ -102,6 +102,16 @@ export default function AdminBranding() {
           <Shield className="h-12 w-12 text-muted-foreground/30 mx-auto mb-4" />
           <h2 className="text-lg font-semibold">Access Denied</h2>
           <p className="mt-2 text-sm text-muted-foreground">Admin privileges required.</p>
+        </div>
+      </AppLayout>
+    );
+  }
+
+  if (brandingError) {
+    return (
+      <AppLayout title="Branding" subtitle="Customize app appearance">
+        <div className="bg-card border border-border rounded-xl p-12 text-center shadow-card">
+          <p className="text-sm text-destructive">Failed to load branding: {brandingError.message}</p>
         </div>
       </AppLayout>
     );
@@ -125,13 +135,16 @@ export default function AdminBranding() {
     if (!form) return;
     setSaving(true);
     const { id, ...rest } = form;
-    const { error } = await supabase
-      .from("branding" as any)
-      .update({ ...rest, updated_at: new Date().toISOString() } as any)
-      .eq("id", id);
+    const { data: saved, error } = await supabase
+      .from("branding")
+      .update({ ...rest, updated_at: new Date().toISOString() })
+      .eq("id", id)
+      .select("id");
     setSaving(false);
     if (error) {
-      toast.error("Failed to save branding settings");
+      toast.error(`Failed to save branding settings: ${error.message}`);
+    } else if (!saved || saved.length === 0) {
+      toast.error("Branding was not saved (no permission or row missing)");
     } else {
       toast.success("Branding updated! Changes are live.");
       queryClient.invalidateQueries({ queryKey: ["branding"] });
@@ -139,7 +152,7 @@ export default function AdminBranding() {
   };
 
   const handleReset = () => {
-    if (branding) setForm({ ...branding });
+    if (loadedBranding) setForm({ ...loadedBranding });
   };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -150,23 +163,35 @@ export default function AdminBranding() {
       return;
     }
 
+    if (!file.type.startsWith("image/")) {
+      toast.error("Logo must be an image file");
+      return;
+    }
     setUploading(true);
-    const ext = file.name.split(".").pop();
-    const path = `branding/logo-${Date.now()}.${ext}`;
-    const { error } = await supabase.storage.from("screenshots").upload(path, file, { upsert: true });
-    if (error) {
-      toast.error("Failed to upload logo");
+    const ext = (file.name.split(".").pop() ?? "").toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
+    if (!profile?.company_id) {
+      toast.error("Your account has no company");
       setUploading(false);
       return;
     }
-    const { data: urlData } = supabase.storage.from("screenshots").getPublicUrl(path);
+    const path = `${profile.company_id}/branding-${Date.now()}.${ext}`;
+    // Logos live in the public company-logos bucket; the screenshots bucket is private.
+    const { error } = await supabase.storage
+      .from("company-logos")
+      .upload(path, file, { upsert: true, contentType: file.type });
+    if (error) {
+      toast.error(`Failed to upload logo: ${error.message}`);
+      setUploading(false);
+      return;
+    }
+    const { data: urlData } = supabase.storage.from("company-logos").getPublicUrl(path);
     update("logo_url", urlData.publicUrl);
     setUploading(false);
     toast.success("Logo uploaded!");
   };
 
   return (
-    <AppLayout title="Branding" subtitle="Customize the app's look and feel globally">
+    <AppLayout title="Branding" subtitle="How the console looks for your company">
       <div className="max-w-4xl space-y-6">
         {/* Identity */}
         <Card>

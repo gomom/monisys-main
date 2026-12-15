@@ -12,7 +12,7 @@ const Dashboard = () => {
   const { data: stats } = useDashboardStats();
 
   return (
-    <AppLayout title="Dashboard" subtitle="Real-time monitoring overview">
+    <AppLayout title="Overview (classic)" subtitle="Devices, alerts and the live activity feed">
       <div className="space-y-6">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard

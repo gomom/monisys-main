@@ -20,6 +20,9 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Link } from "react-router-dom";
 import { Input } from "@/components/ui/input";
+import type { TablesUpdate } from "@/integrations/supabase/types";
+import { ReasonField } from "@/components/admin/ChangeReason";
+import { reasonProblem, withReason } from "@/lib/changeReason";
 
 const roleBadge: Record<string, string> = {
   admin: "bg-destructive/10 text-destructive border-destructive/20",
@@ -38,8 +41,9 @@ export default function AdminUsers() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [roleFilter, setRoleFilter] = useState("all");
   const [confirmAction, setConfirmAction] = useState<{ type: string; userId: string; email: string } | null>(null);
+  // Reason for high-risk changes (role changes, suspend, delete); saved in the audit log.
+  const [reason, setReason] = useState("");
   const [addUserOpen, setAddUserOpen] = useState(false);
   const [newUser, setNewUser] = useState({ email: "", password: "", username: "", role: "viewer", companyId: "", departmentId: "" });
   const [showPassword, setShowPassword] = useState(false);
@@ -87,36 +91,40 @@ export default function AdminUsers() {
   const [roleDialog, setRoleDialog] = useState<{ userId: string; email: string; role: string; companyId: string; departmentId: string } | null>(null);
 
   const updateRole = useMutation({
-    mutationFn: async ({ userId, role, companyId, departmentId }: { userId: string; role: string; companyId: string; departmentId: string }) => {
-      // Delete existing roles for this user
-      await supabase.from("user_roles").delete().eq("user_id", userId);
+    mutationFn: async ({ userId, role, companyId, departmentId, reason: why }: { userId: string; role: string; companyId: string; departmentId: string; reason: string }) => {
+      // Replace existing roles for this user (both steps carry the reason; a failed delete stops here).
+      const { error: delError } = await withReason(supabase.from("user_roles").delete().eq("user_id", userId), why);
+      if (delError) throw delError;
       // Insert new role with company/department scope
-      const { error } = await supabase.from("user_roles").insert({
+      const { error } = await withReason(supabase.from("user_roles").insert({
         user_id: userId,
-        role: role as "admin" | "manager" | "viewer",
+        role: role as "admin" | "manager" | "viewer" | "employee",
         company_id: companyId || null,
         department_id: departmentId || null,
-      });
+      }), why);
       if (error) throw error;
       // Update profile: set company_id, department, and approve if pending
       const deptName = departmentId ? (departments ?? []).find(d => d.id === departmentId)?.name ?? null : null;
-      const profileUpdate: Record<string, any> = { status: "approved" };
+      const profileUpdate: TablesUpdate<"profiles"> = { status: "approved" };
       if (companyId) profileUpdate.company_id = companyId;
       profileUpdate.department = deptName;
-      await supabase.from("profiles").update(profileUpdate).eq("user_id", userId);
+      const { error: profileError } = await supabase.from("profiles").update(profileUpdate).eq("user_id", userId);
+      if (profileError) throw profileError;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-roles"] });
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
       setRoleDialog(null);
+      setReason("");
       toast.success("User updated successfully");
     },
     onError: (err: Error) => toast.error(err.message),
   });
 
   const updateStatus = useMutation({
-    mutationFn: async ({ userId, status }: { userId: string; status: string }) => {
-      const { error } = await supabase.from("profiles").update({ status }).eq("user_id", userId);
+    mutationFn: async ({ userId, status, reason: why }: { userId: string; status: string; reason?: string }) => {
+      const q = supabase.from("profiles").update({ status }).eq("user_id", userId);
+      const { error } = await (why ? withReason(q, why) : q);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -128,10 +136,11 @@ export default function AdminUsers() {
   });
 
   const deleteUser = useMutation({
-    mutationFn: async (userId: string) => {
+    mutationFn: async ({ userId, reason: why }: { userId: string; reason: string }) => {
       // Delete roles, then profile (auth.users record stays but profile is removed)
-      await supabase.from("user_roles").delete().eq("user_id", userId);
-      const { error } = await supabase.from("profiles").delete().eq("user_id", userId);
+      const { error: rolesError } = await withReason(supabase.from("user_roles").delete().eq("user_id", userId), why);
+      if (rolesError) throw rolesError;
+      const { error } = await withReason(supabase.from("profiles").delete().eq("user_id", userId), why);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -162,8 +171,8 @@ export default function AdminUsers() {
       toast.error("Email, password, and company are required");
       return;
     }
-    if (newUser.password.length < 6) {
-      toast.error("Password must be at least 6 characters");
+    if (newUser.password.length < 8) {
+      toast.error("Password must be at least 8 characters");
       return;
     }
     setCreating(true);
@@ -187,7 +196,18 @@ export default function AdminUsers() {
           Authorization: `Bearer ${session.access_token}`,
         },
       });
-      if (resp.error) throw new Error(resp.error.message);
+      if (resp.error) {
+        // Non-2xx: surface the function's own error message instead of the generic one.
+        let message = resp.error.message;
+        const ctx: unknown = (resp.error as { context?: unknown }).context;
+        if (ctx instanceof Response) {
+          const body: unknown = await ctx.json().catch(() => null);
+          if (body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string") {
+            message = (body as { error: string }).error;
+          }
+        }
+        throw new Error(message);
+      }
       const result = resp.data;
       if (result?.error) throw new Error(result.error);
       toast.success(`User ${newUser.email} created successfully`);
@@ -195,8 +215,8 @@ export default function AdminUsers() {
       setNewUser({ email: "", password: "", username: "", role: "viewer", companyId: "", departmentId: "" });
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
       queryClient.invalidateQueries({ queryKey: ["admin-roles"] });
-    } catch (err: any) {
-      toast.error(err.message || "Failed to create user");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error && err.message ? err.message : "Failed to create user");
     } finally {
       setCreating(false);
     }
@@ -205,12 +225,11 @@ export default function AdminUsers() {
   const filtered = (users ?? []).filter(u => {
     const matchSearch = (u.username || "").toLowerCase().includes(search.toLowerCase()) ||
       (u.email || "").toLowerCase().includes(search.toLowerCase());
-    const matchStatus = statusFilter === "all" || (u as any).status === statusFilter;
-    const matchRole = roleFilter === "all" || getUserRoles(u.user_id).includes(roleFilter as any);
-    return matchSearch && matchStatus && matchRole;
+    const matchStatus = statusFilter === "all" || u.status === statusFilter;
+    return matchSearch && matchStatus;
   });
 
-  const pendingCount = (users ?? []).filter(u => (u as any).status === "pending").length;
+  const pendingCount = (users ?? []).filter(u => u.status === "pending").length;
 
   const handleConfirmAction = () => {
     if (!confirmAction) return;
@@ -218,12 +237,14 @@ export default function AdminUsers() {
     switch (type) {
       case "approve": updateStatus.mutate({ userId, status: "approved" }); break;
       case "deny": updateStatus.mutate({ userId, status: "denied" }); break;
-      case "suspend": updateStatus.mutate({ userId, status: "suspended" }); break;
+      case "suspend": updateStatus.mutate({ userId, status: "suspended", reason: reason.trim() }); break;
       case "unsuspend": updateStatus.mutate({ userId, status: "approved" }); break;
-      case "delete": deleteUser.mutate(userId); break;
+      case "delete": deleteUser.mutate({ userId, reason: reason.trim() }); break;
       case "reset-password": resetPassword.mutate(email); break;
     }
+    setReason("");
   };
+  const needsReason = confirmAction?.type === "suspend" || confirmAction?.type === "delete";
 
   const actionLabels: Record<string, { title: string; desc: string; btn: string; destructive: boolean }> = {
     approve: { title: "Approve User?", desc: "This user will be able to access the monitoring dashboard.", btn: "Approve", destructive: false },
@@ -237,9 +258,9 @@ export default function AdminUsers() {
   const actionInfo = confirmAction ? actionLabels[confirmAction.type] : null;
 
   return (
-    <AppLayout title="Admin — Users & Roles" subtitle="Manage user accounts, approvals, and assign roles">
+    <AppLayout title="Users & Roles" subtitle="Manage user accounts, approvals, and assign roles">
       <div className="space-y-4">
-        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Admin Panel</Link>
+        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Settings</Link>
 
         {pendingCount > 0 && (
           <div className="bg-warning/10 border border-warning/20 rounded-xl px-4 py-3 flex items-center gap-3">
@@ -270,17 +291,6 @@ export default function AdminUsers() {
               <SelectItem value="suspended">Suspended</SelectItem>
             </SelectContent>
           </Select>
-          <Select value={roleFilter} onValueChange={setRoleFilter}>
-            <SelectTrigger className="w-32 h-8 text-xs">
-              <SelectValue placeholder="All roles" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Roles</SelectItem>
-              <SelectItem value="admin">Admin</SelectItem>
-              <SelectItem value="manager">Manager</SelectItem>
-              <SelectItem value="viewer">Viewer</SelectItem>
-            </SelectContent>
-          </Select>
           <p className="text-xs text-muted-foreground">{filtered.length} users</p>
           <Button size="sm" className="h-8 text-xs gap-1.5 ml-auto" onClick={() => setAddUserOpen(true)}>
             <UserPlus className="h-3.5 w-3.5" /> Add User
@@ -306,7 +316,7 @@ export default function AdminUsers() {
                   {filtered.map((u) => {
                     const userRoles = getUserRoles(u.user_id);
                     const currentRole = userRoles[0] ?? "viewer";
-                    const userStatus = (u as any).status ?? "approved";
+                    const userStatus = u.status ?? "approved";
                     const statusInfo = statusBadge[userStatus] ?? statusBadge.approved;
                     const isPending = userStatus === "pending";
                     const isDenied = userStatus === "denied";
@@ -368,8 +378,8 @@ export default function AdminUsers() {
                                       userId: u.user_id,
                                       email: u.email ?? "",
                                       role: currentRole,
-                                      companyId: (userRoleRow as any)?.company_id ?? u.company_id ?? "",
-                                      departmentId: (userRoleRow as any)?.department_id ?? "",
+                                      companyId: userRoleRow?.company_id ?? u.company_id ?? "",
+                                      departmentId: userRoleRow?.department_id ?? "",
                                     });
                                   }}>
                                   <Shield className="h-3 w-3" /> Edit
@@ -408,7 +418,7 @@ export default function AdminUsers() {
       </div>
 
       {/* Role Assignment Dialog */}
-      <AlertDialog open={!!roleDialog} onOpenChange={() => setRoleDialog(null)}>
+      <AlertDialog open={!!roleDialog} onOpenChange={() => { setRoleDialog(null); setReason(""); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2"><Shield className="h-4 w-4 text-primary" /> Edit User Assignment</AlertDialogTitle>
@@ -426,6 +436,7 @@ export default function AdminUsers() {
                     <SelectItem value="admin">Admin</SelectItem>
                     <SelectItem value="manager">Manager</SelectItem>
                     <SelectItem value="viewer">Viewer</SelectItem>
+                    <SelectItem value="employee">Employee (own activity only)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -456,15 +467,17 @@ export default function AdminUsers() {
               )}
             </div>
           )}
+          <ReasonField value={reason} onChange={setReason} />
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel onClick={() => setReason("")}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              disabled={!roleDialog?.companyId}
+              disabled={!roleDialog?.companyId || !!reasonProblem(reason)}
               onClick={() => roleDialog && updateRole.mutate({
                 userId: roleDialog.userId,
                 role: roleDialog.role,
                 companyId: roleDialog.companyId,
                 departmentId: roleDialog.departmentId,
+                reason: reason.trim(),
               })}
             >
               Save Role
@@ -474,7 +487,7 @@ export default function AdminUsers() {
       </AlertDialog>
 
       {/* Confirmation Dialog */}
-      <AlertDialog open={!!confirmAction} onOpenChange={() => setConfirmAction(null)}>
+      <AlertDialog open={!!confirmAction} onOpenChange={() => { setConfirmAction(null); setReason(""); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{actionInfo?.title}</AlertDialogTitle>
@@ -483,9 +496,11 @@ export default function AdminUsers() {
               <br />{actionInfo?.desc}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {needsReason ? <ReasonField value={reason} onChange={setReason} /> : null}
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel onClick={() => setReason("")}>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              disabled={needsReason && !!reasonProblem(reason)}
               onClick={handleConfirmAction}
               className={actionInfo?.destructive ? "bg-destructive text-destructive-foreground hover:bg-destructive/90" : ""}
             >
@@ -553,6 +568,7 @@ export default function AdminUsers() {
                   <SelectItem value="admin">Admin</SelectItem>
                   <SelectItem value="manager">Manager</SelectItem>
                   <SelectItem value="viewer">Viewer</SelectItem>
+                  <SelectItem value="employee">Employee (own activity only)</SelectItem>
                 </SelectContent>
               </Select>
             </div>

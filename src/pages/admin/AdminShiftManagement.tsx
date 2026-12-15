@@ -26,6 +26,8 @@ import {
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { useConfirmChange } from "@/hooks/useConfirmChange";
+import { withReason } from "@/lib/changeReason";
 
 const ALL_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -134,9 +136,10 @@ export default function AdminShiftManagement() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const { confirm, dialog } = useConfirmChange();
   const deleteDept = useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("departments").delete().eq("id", id);
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
+      const { error } = await withReason(supabase.from("departments").delete().eq("id", id), reason);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -245,6 +248,7 @@ export default function AdminShiftManagement() {
   if (!isAdmin) {
     return (
       <AppLayout title="Shift Management" subtitle="Manage department shifts">
+        {dialog}
         <div className="bg-card border border-border rounded-xl p-12 text-center shadow-card">
           <Shield className="h-12 w-12 text-muted-foreground/30 mx-auto mb-4" />
           <h2 className="text-lg font-semibold text-foreground">Access Denied</h2>
@@ -263,6 +267,11 @@ export default function AdminShiftManagement() {
         <Link to="/admin" className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors">
           <ArrowLeft className="h-3.5 w-3.5" /> Back to Admin
         </Link>
+        <div role="note" className="rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm">
+          Time &amp; Attendance uses <Link to="/admin/schedules" className="font-medium underline">Work Schedules</Link>, which add breaks,
+          tolerances, holidays and per-employee schedules. Shifts that existed on 1 December 2026 were copied there; changes made on this
+          page are not used for attendance.
+        </div>
 
         {/* ── Departments Section ── */}
         <div className="space-y-3">
@@ -506,7 +515,14 @@ export default function AdminShiftManagement() {
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => deleteDeptId && deleteDept.mutate(deleteDeptId)}
+              onClick={async () => {
+                if (!deleteDeptId) return;
+                const reason = await confirm({
+                  title: "Delete this department?", actionLabel: "Delete department", destructive: true,
+                  consequences: ["Its employees lose their department and its sub-departments move to the top level.", "Roles scoped to it are removed."],
+                });
+                if (reason !== null) deleteDept.mutate({ id: deleteDeptId, reason });
+              }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Delete

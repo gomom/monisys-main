@@ -1,0 +1,31 @@
+#!/bin/bash
+# Installs config (if provided next to the .pkg) and starts the agent for the logged-in user.
+set -u
+LABEL=com.monisys.agent
+PLIST=/Library/LaunchAgents/$LABEL.plist
+CONF_DIR="/Library/Application Support/MoniSys"
+CONF="$CONF_DIR/config.json"
+AGENT="$CONF_DIR/agent/monisys-agent"
+
+chown root:wheel "$PLIST" && chmod 644 "$PLIST"
+chown -R root:wheel "$CONF_DIR/agent" && chmod -R go-w "$CONF_DIR/agent"
+
+# $1 = path of the package being installed. A "monisys-agent.json" next to it becomes the
+# config (lets you ship one folder: pkg + config). Existing config is kept on upgrades.
+PKG_DIR=$(dirname "${1:-/nonexistent}")
+if [ ! -f "$CONF" ] && [ -f "$PKG_DIR/monisys-agent.json" ]; then
+  install -o root -g wheel -m 644 "$PKG_DIR/monisys-agent.json" "$CONF"
+fi
+
+if [ ! -f "$CONF" ]; then
+  echo "MoniSys: no config yet. Run: sudo \"$AGENT\" --configure --server-url URL --api-key KEY"
+  exit 0 # the agent starts at next login once configured
+fi
+
+user=$(stat -f %Su /dev/console 2>/dev/null || true)
+if [ -n "$user" ] && [ "$user" != "root" ] && [ "$user" != "loginwindow" ]; then
+  uid=$(id -u "$user")
+  launchctl bootout "gui/$uid/$LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$uid" "$PLIST" || echo "MoniSys: will start at next login"
+fi
+exit 0

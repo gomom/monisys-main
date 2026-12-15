@@ -1,560 +1,755 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { AlertTriangle, Check, Copy, Edit2, KeyRound, Loader2, Monitor, Plus, ShieldCheck, Users } from "lucide-react";
 import { AppLayout } from "@/components/layout/AppLayout";
-import { useEffect, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
-import {
-  License, LicensePlan, LicenseStatus,
-  PLAN_LABELS, PLAN_COLORS, STATUS_COLORS, PLAN_SEAT_DEFAULTS, PLAN_FEATURES,
-} from "@/lib/license-config";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-} from "@/components/ui/select";
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { supabase } from "@/integrations/supabase/client";
+import type { Database } from "@/integrations/supabase/types";
+import { useAuth } from "@/hooks/useAuth";
+import { LICENSE_QUERY_KEY, useLicense } from "@/hooks/useLicense";
 import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
-} from "@/components/ui/dialog";
-import { toast } from "sonner";
-import {
-  Shield, Plus, Edit2, Building2, CheckCircle2, Clock,
-  XCircle, AlertTriangle, Users, Calendar, Layers,
-  BookOpen, ChevronDown, ChevronUp, Info, Lock, Zap, ExternalLink,
-  Copy, RefreshCw, KeyRound,
-} from "lucide-react";
-import { cn } from "@/lib/utils";
-import { useNavigate } from "react-router-dom";
+  LICENSE_KEY_PATTERN, LICENSE_PLANS, LICENSE_STATUSES, PLAN_COLORS, PLAN_FEATURES, PLAN_LABELS,
+  MAX_DEVICES, PLAN_SEAT_DEFAULTS, STATUS_COLORS, deviceLimitNotice, isLicensePlan, isLicenseStatus, normalizeLicenseKey, parseDeviceLimit,
+  type LicensePlan, type LicenseStatus,
+} from "@/lib/license-config";
+import { generateLicenseKey } from "@/lib/license-keys";
+import { sha256Hex } from "@/lib/agent-keys";
+import { copyText } from "@/lib/clipboard";
 
-function DocSection({ title, icon: Icon, children, defaultOpen = false }: {
-  title: string; icon: React.ElementType; children: React.ReactNode; defaultOpen?: boolean;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
+type OverviewRow = Database["public"]["Functions"]["platform_license_overview"]["Returns"][number];
+type LicenseKeyRow = Pick<
+  Database["public"]["Tables"]["license_keys"]["Row"],
+  "id" | "key_prefix" | "plan" | "max_seats" | "max_devices" | "duration_days" | "redeem_by" | "notes" | "created_at" |
+  "redeemed_at" | "redeemed_company_id" | "revoked_at"
+>;
+
+const MAX_SEATS = 100_000;
+const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() : "—");
+/** "YYYY-MM-DD" from a date input -> end of that day UTC, or null when empty. */
+const endOfDayIso = (d: string) => (d ? new Date(`${d}T23:59:59Z`).toISOString() : null);
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const DEVICE_LIMIT_ERROR = `Devices must be a whole number between 1 and ${MAX_DEVICES}, or empty for the plan's limit`;
+const PLANS_QUERY_KEY = ["subscription-plans"] as const;
+
+/** Device limit per plan, from the server. */
+function usePlanLimits() {
+  return useQuery({
+    queryKey: PLANS_QUERY_KEY,
+    queryFn: async (): Promise<Partial<Record<LicensePlan, number>>> => {
+      const { data, error } = await supabase.from("subscription_plans").select("plan, max_devices");
+      if (error) throw new Error(error.message);
+      return Object.fromEntries((data ?? []).filter((p) => isLicensePlan(p.plan)).map((p) => [p.plan, p.max_devices]));
+    },
+  });
+}
+
+function PlanBadge({ plan }: { plan: string | null }) {
+  if (!plan) return <span className="text-xs text-muted-foreground">—</span>;
   return (
-    <div className="border border-border rounded-xl overflow-hidden">
-      <button
-        onClick={() => setOpen(!open)}
-        className="w-full flex items-center justify-between px-4 py-3 hover:bg-muted/20 transition-colors text-left"
-      >
-        <div className="flex items-center gap-2.5">
-          <div className="h-7 w-7 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
-            <Icon className="h-3.5 w-3.5 text-primary" />
+    <Badge variant="outline" className={isLicensePlan(plan) ? PLAN_COLORS[plan] : ""}>
+      {isLicensePlan(plan) ? PLAN_LABELS[plan] : plan}
+    </Badge>
+  );
+}
+
+function StatusBadge({ status, valid }: { status: string | null; valid: boolean }) {
+  if (!status) return <Badge variant="outline" className={STATUS_COLORS.expired}>No license</Badge>;
+  const label = status.charAt(0).toUpperCase() + status.slice(1);
+  const cls = !valid ? STATUS_COLORS.expired : isLicenseStatus(status) ? STATUS_COLORS[status] : "";
+  return <Badge variant="outline" className={cls}>{valid ? label : `${label} (inactive)`}</Badge>;
+}
+
+// ─────────────────────────────── Company admin view ───────────────────────────────
+
+function CompanyLicenseCard() {
+  const { roles } = useAuth();
+  const { data: license, isLoading, error } = useLicense();
+  const queryClient = useQueryClient();
+  const [key, setKey] = useState("");
+
+  const activate = useMutation({
+    mutationFn: async (raw: string) => {
+      const normalized = normalizeLicenseKey(raw);
+      if (!LICENSE_KEY_PATTERN.test(normalized)) throw new Error("License keys look like XXXXX-XXXXX-XXXXX-XXXXX");
+      const { error: rpcErr } = await supabase.rpc("activate_license", { _key: normalized });
+      if (rpcErr) throw new Error(rpcErr.message);
+    },
+    onSuccess: async () => {
+      setKey("");
+      toast.success("License activated");
+      await queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
+  if (!roles.includes("admin")) return null; // platform operator without a company admin role
+  if (isLoading) return <div className="h-32 animate-pulse rounded-xl bg-muted/40" />;
+  if (error || !license) {
+    return <p className="text-sm text-destructive">Could not load your license: {error?.message ?? "unknown error"}</p>;
+  }
+
+  const plan = license.plan && isLicensePlan(license.plan) ? license.plan : null;
+  const devicePct = license.maxDevices ? Math.min(100, Math.round((license.usedDevices / license.maxDevices) * 100)) : 0;
+  const deviceNotice = deviceLimitNotice(license.usedDevices, license.maxDevices);
+  const seatPct = license.maxSeats ? Math.min(100, Math.round((license.usedSeats / license.maxSeats) * 100)) : 0;
+
+  return (
+    <div className="bg-card border border-border rounded-xl p-5 shadow-card space-y-5">
+      <div className="flex flex-wrap items-center gap-3">
+        <ShieldCheck className="h-5 w-5 text-primary" />
+        <h2 className="text-sm font-semibold">Your license</h2>
+        <PlanBadge plan={license.plan} />
+        <StatusBadge status={license.status} valid={license.isValid} />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 text-sm">
+        <div>
+          <p className="text-xs text-muted-foreground">Devices</p>
+          <p className="font-medium">{license.usedDevices} / {license.maxDevices ?? "—"}</p>
+          <div className="mt-1 h-1.5 rounded-full bg-muted overflow-hidden">
+            <div className={`h-full ${devicePct >= 100 ? "bg-destructive" : "bg-primary"}`} style={{ width: `${devicePct}%` }} />
           </div>
-          <span className="text-xs font-semibold text-foreground">{title}</span>
         </div>
-        {open ? <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" /> : <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />}
-      </button>
-      {open && (
-        <div className="px-4 pb-4 pt-1 border-t border-border space-y-3">
-          {children}
+        <div>
+          <p className="text-xs text-muted-foreground">Seats</p>
+          <p className="font-medium">{license.usedSeats} / {license.maxSeats ?? "—"}</p>
+          <div className="mt-1 h-1.5 rounded-full bg-muted overflow-hidden">
+            <div className={`h-full ${seatPct >= 100 ? "bg-destructive" : "bg-primary"}`} style={{ width: `${seatPct}%` }} />
+          </div>
+        </div>
+        <div>
+          <p className="text-xs text-muted-foreground">{license.status === "trial" ? "Trial ends" : "Expires"}</p>
+          <p className="font-medium">
+            {license.status === "trial" ? fmtDate(license.trialEndsAt) : license.expiresAt ? fmtDate(license.expiresAt) : "Never"}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs text-muted-foreground">Features</p>
+          <p className="font-medium">{plan ? PLAN_FEATURES[plan].length : 0} included</p>
+        </div>
+      </div>
+
+      {deviceNotice && (
+        <p className="text-xs text-destructive flex items-center gap-1.5">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> {deviceNotice}
+        </p>
+      )}
+
+      {plan && (
+        <div className="flex flex-wrap gap-1.5">
+          {PLAN_FEATURES[plan].map((f) => (
+            <span key={f} className="text-[11px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground">{f}</span>
+          ))}
+        </div>
+      )}
+
+      {license.status !== "suspended" && (
+        <div className="border-t border-border pt-4 space-y-2">
+          <Label htmlFor="license-key" className="text-xs">Activate or renew with a license key</Label>
+          <div className="flex gap-2">
+            <Input
+              id="license-key"
+              placeholder="XXXXX-XXXXX-XXXXX-XXXXX"
+              value={key}
+              maxLength={29}
+              onChange={(e) => setKey(e.target.value.toUpperCase())}
+              onKeyDown={(e) => e.key === "Enter" && !activate.isPending && key.trim() && activate.mutate(key)}
+              className="font-mono tracking-widest"
+            />
+            <Button onClick={() => activate.mutate(key)} disabled={activate.isPending || !key.trim()}>
+              {activate.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Activate"}
+            </Button>
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            A key for the same plan extends the current expiry; a different plan starts from today. Keys are single-use.
+          </p>
         </div>
       )}
     </div>
   );
 }
 
-function DocRow({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <div className="flex items-start gap-3 py-1.5 border-b border-border/50 last:border-0">
-      <span className="text-xs font-medium text-foreground w-32 shrink-0">{label}</span>
-      <div>
-        <span className="text-xs text-muted-foreground">{value}</span>
-        {note && <p className="text-[11px] text-muted-foreground/70 mt-0.5">{note}</p>}
-      </div>
-    </div>
-  );
+// ─────────────────────────────── Platform operator view ───────────────────────────────
+
+interface LicenseForm {
+  plan: LicensePlan;
+  status: LicenseStatus;
+  max_seats: string;
+  max_devices: string;
+  expires_at: string;
+  trial_ends_at: string;
+  notes: string;
 }
 
-const PLAN_DOC = [
-  { plan: "Starter", seats: "Up to 5", price: "Entry tier", features: "Dashboard, Users, Activity Timeline, App & Web Monitoring, Alerts, Sessions, Devices, Admin Panel", color: "bg-muted text-muted-foreground" },
-  { plan: "Pro", seats: "Up to 25", price: "Mid tier", features: "Everything in Starter + Screenshots, Reports, File Activity, USB Activity, Productivity Analytics, System Docs", color: "bg-primary/10 text-primary" },
-  { plan: "Enterprise", seats: "Unlimited", price: "Top tier", features: "Everything in Pro + License Management", color: "bg-accent text-accent-foreground" },
-];
-
-interface LicenseRow extends License {
-  company_name?: string;
-  used_seats?: number;
+function toForm(row: OverviewRow): LicenseForm {
+  return {
+    plan: isLicensePlan(row.plan) ? row.plan : "starter",
+    status: isLicenseStatus(row.status) ? row.status : "trial",
+    max_seats: String(row.max_seats ?? PLAN_SEAT_DEFAULTS.starter),
+    max_devices: row.device_limit_override === null ? "" : String(row.device_limit_override),
+    expires_at: row.expires_at?.slice(0, 10) ?? "",
+    trial_ends_at: row.trial_ends_at?.slice(0, 10) ?? "",
+    notes: row.notes ?? "",
+  };
 }
 
-const defaultForm = {
-  company_id: "",
-  plan: "starter" as LicensePlan,
-  status: "trial" as LicenseStatus,
-  max_seats: 5,
-  expires_at: "",
-  trial_ends_at: "",
-  notes: "",
-};
+function parseSeats(raw: string): number | null {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= MAX_SEATS ? n : null;
+}
 
-const StatusIcon = ({ status }: { status: LicenseStatus }) => {
-  if (status === "active") return <CheckCircle2 className="h-4 w-4 text-success" />;
-  if (status === "trial") return <Clock className="h-4 w-4 text-warning" />;
-  if (status === "suspended") return <AlertTriangle className="h-4 w-4 text-destructive" />;
-  return <XCircle className="h-4 w-4 text-destructive" />;
-};
+function PlatformLicenses() {
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState<OverviewRow | null>(null);
+  const [form, setForm] = useState<LicenseForm | null>(null);
+  const planLimits = usePlanLimits();
 
-export default function AdminLicenses() {
-  const navigate = useNavigate();
-  const [licenses, setLicenses] = useState<LicenseRow[]>([]);
-  const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState(defaultForm);
-  const [saving, setSaving] = useState(false);
-  const [selectedLicense, setSelectedLicense] = useState<LicenseRow | null>(null);
+  const overview = useQuery({
+    queryKey: ["platform-license-overview"],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("platform_license_overview");
+      if (error) throw new Error(error.message);
+      return data ?? [];
+    },
+  });
 
-  const fetchData = async () => {
-    setLoading(true);
-    const [licRes, compRes] = await Promise.all([
-      supabase.from("licenses").select("*").order("created_at", { ascending: false }),
-      supabase.from("companies").select("id, name").order("name"),
-    ]);
-
-    const comps = compRes.data || [];
-    setCompanies(comps);
-
-    const enriched: LicenseRow[] = await Promise.all(
-      (licRes.data || []).map(async (l: any) => {
-        const comp = comps.find((c) => c.id === l.company_id);
-        const { count } = await supabase
-          .from("profiles")
-          .select("id", { count: "exact", head: true })
-          .eq("company_id", l.company_id);
-        return { ...l, company_name: comp?.name ?? "Unknown", used_seats: count ?? 0 } as LicenseRow;
-      })
-    );
-    setLicenses(enriched);
-    setLoading(false);
-  };
-
-  useEffect(() => { fetchData(); }, []);
-
-  const openCreate = () => {
-    setEditingId(null);
-    setForm(defaultForm);
-    setDialogOpen(true);
-  };
-
-  const openEdit = (lic: LicenseRow) => {
-    setEditingId(lic.id);
-    setForm({
-      company_id: lic.company_id,
-      plan: lic.plan as LicensePlan,
-      status: lic.status as LicenseStatus,
-      max_seats: lic.max_seats,
-      expires_at: lic.expires_at ? lic.expires_at.slice(0, 10) : "",
-      trial_ends_at: lic.trial_ends_at ? lic.trial_ends_at.slice(0, 10) : "",
-      notes: lic.notes ?? "",
-    });
-    setDialogOpen(true);
-  };
-
-  const handleSave = async () => {
-    if (!form.company_id) { toast.error("Please select a company"); return; }
-    setSaving(true);
-    try {
+  const save = useMutation({
+    mutationFn: async ({ row, f }: { row: OverviewRow; f: LicenseForm }) => {
+      const seats = parseSeats(f.max_seats);
+      if (seats === null) throw new Error(`Seats must be a whole number between 1 and ${MAX_SEATS}`);
+      const devices = parseDeviceLimit(f.max_devices);
+      if (devices === undefined) throw new Error(DEVICE_LIMIT_ERROR);
+      if (f.notes.length > 1000) throw new Error("Notes are limited to 1000 characters");
       const payload = {
-        company_id: form.company_id,
-        plan: form.plan,
-        status: form.status,
-        max_seats: form.max_seats,
-        expires_at: form.expires_at || null,
-        trial_ends_at: form.trial_ends_at || null,
-        notes: form.notes || null,
+        plan: f.plan,
+        status: f.status,
+        max_seats: seats,
+        max_devices: devices,
+        expires_at: endOfDayIso(f.expires_at),
+        trial_ends_at: endOfDayIso(f.trial_ends_at),
+        notes: f.notes.trim() || null,
+        updated_at: new Date().toISOString(),
       };
-
-      let err;
-      if (editingId) {
-        const res = await supabase.from("licenses").update(payload).eq("id", editingId);
-        err = res.error;
+      if (row.license_id) {
+        const { data, error } = await supabase.from("licenses").update(payload).eq("id", row.license_id).select("id");
+        if (error) throw new Error(error.message);
+        if (!data?.length) throw new Error("License not updated (no permission or row missing)");
       } else {
-        const res = await supabase.from("licenses").insert(payload);
-        err = res.error;
+        const { error } = await supabase.from("licenses").insert({ ...payload, company_id: row.company_id });
+        if (error) throw new Error(error.message);
       }
+    },
+    onSuccess: async () => {
+      toast.success("License saved");
+      setEditing(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["platform-license-overview"] }),
+        queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY }),
+      ]);
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
 
-      if (err) throw err;
-      toast.success(editingId ? "License updated" : "License created");
-      setDialogOpen(false);
-      fetchData();
-    } catch (e: unknown) {
-      toast.error((e as Error).message);
-    } finally {
-      setSaving(false);
-    }
+  const open = (row: OverviewRow) => {
+    setEditing(row);
+    setForm(toForm(row));
   };
 
-  const handlePlanChange = (plan: LicensePlan) => {
-    setForm((f) => ({ ...f, plan, max_seats: PLAN_SEAT_DEFAULTS[plan] }));
-  };
-
-  const handleRegenerateKey = async (licId: string) => {
-    const newKey = Array.from({ length: 4 }, () =>
-      Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, "X").slice(0, 5)
-    ).join("-");
-    const { error } = await supabase.from("licenses").update({ serial_key: newKey }).eq("id", licId);
-    if (error) { toast.error("Failed to regenerate key"); return; }
-    toast.success("New serial key generated");
-    fetchData();
-  };
-
-  const copyKey = (key: string) => {
-    navigator.clipboard.writeText(key);
-    toast.success("Serial key copied");
-  };
-
-  const licensedCompanyIds = new Set(licenses.map((l) => l.company_id));
-  const unlicensedCompanies = companies.filter((c) => !licensedCompanyIds.has(c.id));
+  const rows = overview.data ?? [];
+  const companyNames = new Map(rows.map((r) => [r.company_id, r.company_name]));
 
   return (
-    <AppLayout title="License Management" subtitle="Manage subscription plans, seats, and feature access per company">
-      <div className="space-y-6 max-w-5xl">
-        {/* Stats bar */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {[
-            { label: "Total Licenses", value: licenses.length, color: "text-primary" },
-            { label: "Active", value: licenses.filter((l) => l.status === "active").length, color: "text-success" },
-            { label: "Trial", value: licenses.filter((l) => l.status === "trial").length, color: "text-warning" },
-            { label: "Expired / Suspended", value: licenses.filter((l) => ["expired","suspended"].includes(l.status)).length, color: "text-destructive" },
-          ].map((s) => (
-            <div key={s.label} className="bg-card border border-border rounded-xl p-4 text-center">
-              <p className={`text-2xl font-bold ${s.color}`}>{s.value}</p>
-              <p className="text-xs text-muted-foreground mt-0.5">{s.label}</p>
-            </div>
-          ))}
+    <div className="space-y-6">
+      <div className="bg-card border border-border rounded-xl shadow-card overflow-hidden">
+        <div className="px-5 py-4 border-b border-border flex items-center gap-2">
+          <Users className="h-4 w-4 text-primary" />
+          <h2 className="text-sm font-semibold">All companies</h2>
+          <span className="text-xs text-muted-foreground">(platform operator)</span>
         </div>
-
-        {/* Header + create button */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4 text-primary" />
-            <span className="text-sm font-semibold text-foreground">
-              {licenses.length} license{licenses.length !== 1 ? "s" : ""} found
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" className="gap-2" onClick={() => navigate("/pricing")}>
-              <ExternalLink className="h-4 w-4" />
-              View Pricing
-            </Button>
-            <Button onClick={openCreate} className="gap-2" size="sm">
-              <Plus className="h-4 w-4" />
-              New License
-            </Button>
-          </div>
-        </div>
-
-        {/* License list */}
-        {loading ? (
-          <div className="space-y-2">
-            {[...Array(3)].map((_, i) => (
-              <div key={i} className="h-20 bg-card border border-border rounded-xl animate-pulse" />
-            ))}
-          </div>
-        ) : licenses.length === 0 ? (
-          <div className="bg-card border border-border rounded-xl p-12 text-center">
-            <Shield className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-            <p className="text-sm font-medium text-foreground">No licenses yet</p>
-            <p className="text-xs text-muted-foreground mt-1 mb-4">Create a license for each company to control access</p>
-            <Button onClick={openCreate} size="sm" className="gap-2">
-              <Plus className="h-4 w-4" /> Create First License
-            </Button>
-          </div>
+        {overview.isLoading ? (
+          <div className="p-8 flex justify-center"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+        ) : overview.error ? (
+          <p className="p-5 text-sm text-destructive">Failed to load licenses: {overview.error.message}</p>
+        ) : rows.length === 0 ? (
+          <p className="p-5 text-sm text-muted-foreground">No companies yet.</p>
         ) : (
-          <div className="space-y-2">
-            {licenses.map((lic) => (
-              <div
-                key={lic.id}
-                className={cn(
-                  "bg-card border rounded-xl p-4 cursor-pointer hover:border-primary/30 transition-all",
-                  selectedLicense?.id === lic.id ? "border-primary/40" : "border-border"
-                )}
-                onClick={() => setSelectedLicense(selectedLicense?.id === lic.id ? null : lic)}
-              >
-                <div className="flex items-center gap-4">
-                  <div className="h-9 w-9 rounded-lg bg-primary/5 flex items-center justify-center shrink-0">
-                    <Building2 className="h-4 w-4 text-primary" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p className="text-sm font-semibold text-foreground truncate">{lic.company_name}</p>
-                      <Badge variant="outline" className={cn("text-[10px] px-1.5 py-0 font-semibold", PLAN_COLORS[lic.plan as LicensePlan])}>
-                        {PLAN_LABELS[lic.plan as LicensePlan]}
-                      </Badge>
-                      {(() => {
-                        const used = lic.used_seats ?? 0;
-                        const pct = lic.max_seats > 0 ? used / lic.max_seats : 0;
-                        if (pct >= 1) return (
-                          <span className="flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-destructive/10 text-destructive">
-                            <AlertTriangle className="h-2.5 w-2.5" /> Seat Limit Reached
-                          </span>
-                        );
-                        if (pct >= 0.8) return (
-                          <span className="flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-warning/10 text-warning">
-                            <AlertTriangle className="h-2.5 w-2.5" /> Approaching Limit
-                          </span>
-                        );
-                        return null;
-                      })()}
-                    </div>
-                    <div className="flex items-center gap-3 mt-1 flex-wrap">
-                      <span className={cn(
-                        "flex items-center gap-1 text-xs",
-                        (lic.used_seats ?? 0) >= lic.max_seats ? "text-destructive font-semibold" :
-                        (lic.used_seats ?? 0) / lic.max_seats >= 0.8 ? "text-warning font-semibold" :
-                        "text-muted-foreground"
-                      )}>
-                        <Users className="h-3 w-3" />
-                        {lic.used_seats}/{lic.max_seats} seats
-                        {lic.max_seats > 0 && (
-                          <span className="text-[10px] opacity-70">({Math.round(((lic.used_seats ?? 0) / lic.max_seats) * 100)}%)</span>
-                        )}
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/30 text-xs text-muted-foreground">
+                <tr>
+                  <th className="text-left px-4 py-2 font-medium">Company</th>
+                  <th className="text-left px-4 py-2 font-medium">Plan</th>
+                  <th className="text-left px-4 py-2 font-medium">Status</th>
+                  <th className="text-left px-4 py-2 font-medium">Devices</th>
+                  <th className="text-left px-4 py-2 font-medium">Seats</th>
+                  <th className="text-left px-4 py-2 font-medium">Expires / trial ends</th>
+                  <th className="px-4 py-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.company_id} className="border-t border-border">
+                    <td className="px-4 py-2.5 font-medium">{r.company_name}</td>
+                    <td className="px-4 py-2.5"><PlanBadge plan={r.plan} /></td>
+                    <td className="px-4 py-2.5"><StatusBadge status={r.status} valid={r.is_valid} /></td>
+                    <td className="px-4 py-2.5">
+                      <span className={r.max_devices !== null && r.used_devices > r.max_devices ? "text-destructive font-medium" : ""}>
+                        {r.used_devices} / {r.max_devices ?? "—"}
                       </span>
-                      {lic.expires_at && (
-                        <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                          <Calendar className="h-3 w-3" />
-                          Expires {new Date(lic.expires_at).toLocaleDateString()}
-                        </span>
-                      )}
-                      {lic.trial_ends_at && lic.status === "trial" && (
-                        <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                          <Clock className="h-3 w-3" />
-                          Trial until {new Date(lic.trial_ends_at).toLocaleDateString()}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <div className={cn("flex items-center gap-1.5 text-xs font-semibold px-2 py-1 rounded-full", STATUS_COLORS[lic.status as LicenseStatus])}>
-                      <StatusIcon status={lic.status as LicenseStatus} />
-                      {lic.status.charAt(0).toUpperCase() + lic.status.slice(1)}
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 shrink-0"
-                      onClick={(e) => { e.stopPropagation(); openEdit(lic); }}
-                    >
-                      <Edit2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Serial key row */}
-                {selectedLicense?.id === lic.id && (
-                  <div
-                    className="mt-3 pt-3 border-t border-border flex items-center gap-2"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <KeyRound className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                    <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest shrink-0">Serial Key</span>
-                    <code className="flex-1 text-xs font-mono tracking-widest bg-muted/50 px-2 py-1 rounded text-foreground truncate">
-                      {lic.serial_key ?? "—"}
-                    </code>
-                    <Button
-                      variant="ghost" size="icon" className="h-6 w-6 shrink-0" title="Copy key"
-                      onClick={() => copyKey(lic.serial_key ?? "")}
-                      disabled={!lic.serial_key}
-                    >
-                      <Copy className="h-3 w-3" />
-                    </Button>
-                    <Button
-                      variant="ghost" size="icon" className="h-6 w-6 shrink-0" title="Regenerate key"
-                      onClick={() => handleRegenerateKey(lic.id)}
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ))}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <span className={r.max_seats !== null && r.used_seats > r.max_seats ? "text-destructive font-medium" : ""}>
+                        {r.used_seats} / {r.max_seats ?? "—"}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 text-muted-foreground">
+                      {r.status === "trial" ? fmtDate(r.trial_ends_at) : r.expires_at ? fmtDate(r.expires_at) : r.status ? "Never" : "—"}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <Button size="sm" variant="ghost" onClick={() => open(r)} className="gap-1.5">
+                        {r.license_id ? <><Edit2 className="h-3.5 w-3.5" /> Edit</> : <><Plus className="h-3.5 w-3.5" /> Create</>}
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
-
-        {/* Feature matrix for selected license */}
-        {selectedLicense && (
-          <div className="bg-card border border-primary/20 rounded-xl p-5">
-            <div className="flex items-center gap-2 mb-4">
-              <Layers className="h-4 w-4 text-primary" />
-              <p className="text-sm font-semibold text-foreground">
-                Features for {selectedLicense.company_name} ({PLAN_LABELS[selectedLicense.plan as LicensePlan]} plan)
-              </p>
-            </div>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-              {(Object.keys(PLAN_FEATURES) as LicensePlan[]).flatMap((p) => PLAN_FEATURES[p])
-                .filter((v, i, a) => a.indexOf(v) === i)
-                .map((feature) => {
-                  const enabled = PLAN_FEATURES[selectedLicense.plan as LicensePlan]?.includes(feature);
-                  return (
-                    <div key={feature} className={cn(
-                      "flex items-center gap-2 px-3 py-2 rounded-lg text-xs",
-                      enabled ? "bg-success/5 text-success" : "bg-muted/50 text-muted-foreground line-through"
-                    )}>
-                      {enabled ? <CheckCircle2 className="h-3 w-3 shrink-0" /> : <XCircle className="h-3 w-3 shrink-0" />}
-                      {feature}
-                    </div>
-                  );
-                })}
-            </div>
-          </div>
-        )}
-
-        {/* License Documentation */}
-        <div className="bg-card border border-border rounded-xl p-5 space-y-3">
-          <div className="flex items-center gap-2 mb-1">
-            <BookOpen className="h-4 w-4 text-primary" />
-            <span className="text-sm font-semibold text-foreground">License Settings Guide</span>
-            <span className="text-[10px] text-muted-foreground ml-1">— click a section to expand</span>
-          </div>
-
-          <DocSection title="Plan Tiers & Feature Access" icon={Layers} defaultOpen>
-            <p className="text-xs text-muted-foreground mb-2">
-              Each company is assigned one plan. Features visible in the sidebar are automatically gated per plan.
-            </p>
-            <div className="space-y-2">
-              {PLAN_DOC.map((p) => (
-                <div key={p.plan} className="border border-border rounded-lg p-3 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className={cn("text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wide", p.color)}>{p.plan}</span>
-                    <span className="text-xs text-muted-foreground">{p.seats} seats · {p.price}</span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed">{p.features}</p>
-                </div>
-              ))}
-            </div>
-          </DocSection>
-
-          <DocSection title="License Status Values" icon={Info}>
-            <div className="divide-y divide-border/50">
-              <DocRow label="active" value="Full access — subscription is live and not expired." />
-              <DocRow label="trial" value="Time-limited access controlled by the Trial Ends date." note="Users see a countdown banner when ≤ 7 days remain." />
-              <DocRow label="expired" value="Subscription ended. All company users are redirected to a blocked page on login." />
-              <DocRow label="suspended" value="Manually blocked. Immediate login block — use for non-payment or policy violation." />
-            </div>
-          </DocSection>
-
-          <DocSection title="Seat Counting & Limits" icon={Users}>
-            <div className="divide-y divide-border/50">
-              <DocRow label="What counts as a seat?" value="Each user profile linked to the company's company_id counts as one seat." />
-              <DocRow label="Max Seats" value="Set this to the purchased seat count. The dashboard shows used/max." note="Seat enforcement warning is shown when usage exceeds 80%." />
-              <DocRow label="Default seats" value="Starter: 5 · Pro: 25 · Enterprise: 9,999 (unlimited)" note="Auto-filled when you pick a plan, but you can override." />
-            </div>
-          </DocSection>
-
-          <DocSection title="Expiry & Trial Date Fields" icon={Calendar}>
-            <div className="divide-y divide-border/50">
-              <DocRow label="Expires On" value="Used for active subscriptions. Leave blank for perpetual licenses." note="When this date passes and status is 'active', the license becomes invalid and login is blocked." />
-              <DocRow label="Trial Ends" value="Only used when status is 'trial'. Set to the last day of the trial period." note="Leave blank if the trial has no end date." />
-            </div>
-            <div className="bg-warning/5 border border-warning/20 rounded-lg p-3 text-xs text-muted-foreground mt-1">
-              <span className="font-semibold text-warning">Tip:</span> When converting a trial to a paid subscription, change Status to <code className="bg-muted px-1 rounded">active</code>, clear the Trial Ends date, and set a new Expires On date.
-            </div>
-          </DocSection>
-
-          <DocSection title="How Enforcement Works" icon={Lock}>
-            <div className="divide-y divide-border/50">
-              <DocRow label="Login blocking" value="ProtectedRoute checks license validity on every page load. Invalid licenses redirect to /license-expired." />
-              <DocRow label="Feature gating" value="Sidebar navigation items are hidden automatically if not included in the company's plan." />
-              <DocRow label="Super admins" value="Bypass all license checks. You can always manage the system even if a company's license is expired." />
-              <DocRow label="No license row" value="If a company has no license entry, their users will be blocked. Always create a license after creating a company." />
-            </div>
-          </DocSection>
-
-          <DocSection title="Common Admin Tasks" icon={Zap}>
-            <div className="space-y-2 text-xs text-muted-foreground">
-              {[
-                { task: "Activate a trial company", steps: "Edit license → set Status to 'active' → set Expires On → clear Trial Ends → Save" },
-                { task: "Suspend a company immediately", steps: "Edit license → set Status to 'suspended' → Save. Users are blocked on next page load." },
-                { task: "Upgrade plan (e.g. Starter → Pro)", steps: "Edit license → change Plan → adjust Max Seats if needed → Save. New features appear in sidebar immediately." },
-                { task: "Extend an expiring license", steps: "Edit license → update Expires On to the new date → Save." },
-                { task: "Reactivate an expired license", steps: "Edit license → set Status to 'active' → set a new Expires On → Save." },
-              ].map((item) => (
-                <div key={item.task} className="border border-border rounded-lg p-3">
-                  <p className="font-semibold text-foreground mb-0.5">{item.task}</p>
-                  <p className="text-[11px]">{item.steps}</p>
-                </div>
-              ))}
-            </div>
-          </DocSection>
-        </div>
       </div>
 
-      {/* Create / Edit Dialog */}
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <PlanLimitsPanel />
+
+      <LicenseKeysPanel companyNames={companyNames} />
+
+      <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>{editingId ? "Edit License" : "Create License"}</DialogTitle>
+            <DialogTitle>{editing?.license_id ? "Edit license" : "Create license"}</DialogTitle>
+            <DialogDescription>{editing?.company_name}</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-2">
-            {!editingId && (
-              <div className="space-y-1.5">
-                <Label>Company</Label>
-                <Select value={form.company_id} onValueChange={(v) => setForm((f) => ({ ...f, company_id: v }))}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select a company" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(editingId ? companies : unlicensedCompanies).map((c) => (
-                      <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+          {form && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Plan</Label>
+                  <Select value={form.plan} onValueChange={(v) => isLicensePlan(v) && setForm({ ...form, plan: v })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>{LICENSE_PLANS.map((p) => <SelectItem key={p} value={p}>{PLAN_LABELS[p]}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Status</Label>
+                  <Select value={form.status} onValueChange={(v) => isLicenseStatus(v) && setForm({ ...form, status: v })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>{LICENSE_STATUSES.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
               </div>
-            )}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>Plan</Label>
-                <Select value={form.plan} onValueChange={(v) => handlePlanChange(v as LicensePlan)}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="starter">Starter</SelectItem>
-                    <SelectItem value="pro">Pro</SelectItem>
-                    <SelectItem value="enterprise">Enterprise</SelectItem>
-                  </SelectContent>
-                </Select>
+              <div className="space-y-1">
+                <Label htmlFor="license-max-devices" className="text-xs">Max devices</Label>
+                <Input
+                  id="license-max-devices" type="number" min={1} max={MAX_DEVICES} value={form.max_devices}
+                  placeholder={planLimits.data?.[form.plan] ? `${planLimits.data[form.plan]} (${PLAN_LABELS[form.plan]} plan)` : "Plan's limit"}
+                  onChange={(e) => setForm({ ...form, max_devices: e.target.value })}
+                />
+                {editing && (parseDeviceLimit(form.max_devices) ?? planLimits.data?.[form.plan] ?? Infinity) < editing.used_devices && (
+                  <p className="text-[11px] text-warning flex items-center gap-1">
+                    <AlertTriangle className="h-3 w-3" /> Below current usage ({editing.used_devices}). Registered devices keep working; new ones are refused.
+                  </p>
+                )}
               </div>
-              <div className="space-y-1.5">
-                <Label>Status</Label>
-                <Select value={form.status} onValueChange={(v) => setForm((f) => ({ ...f, status: v as LicenseStatus }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="trial">Trial</SelectItem>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="expired">Expired</SelectItem>
-                    <SelectItem value="suspended">Suspended</SelectItem>
-                  </SelectContent>
-                </Select>
+              <div className="space-y-1">
+                <Label className="text-xs">Max seats</Label>
+                <Input type="number" min={1} max={MAX_SEATS} value={form.max_seats} onChange={(e) => setForm({ ...form, max_seats: e.target.value })} />
+                {editing && editing.max_seats !== null && (parseSeats(form.max_seats) ?? 0) < editing.used_seats && (
+                  <p className="text-[11px] text-warning flex items-center gap-1">
+                    <AlertTriangle className="h-3 w-3" /> Below current usage ({editing.used_seats}). Existing users keep access; new approvals are blocked.
+                  </p>
+                )}
               </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label>Max Seats</Label>
-              <Input
-                type="number" min={1} value={form.max_seats}
-                onChange={(e) => setForm((f) => ({ ...f, max_seats: parseInt(e.target.value) || 1 }))}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>Expires On</Label>
-                <Input type="date" value={form.expires_at} onChange={(e) => setForm((f) => ({ ...f, expires_at: e.target.value }))} />
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Expires (active)</Label>
+                  <Input type="date" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Trial ends</Label>
+                  <Input type="date" value={form.trial_ends_at} onChange={(e) => setForm({ ...form, trial_ends_at: e.target.value })} />
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label>Trial Ends</Label>
-                <Input type="date" value={form.trial_ends_at} onChange={(e) => setForm((f) => ({ ...f, trial_ends_at: e.target.value }))} />
+              <p className="text-[11px] text-muted-foreground">Empty date = no end. Dates end at 23:59:59 UTC.</p>
+              <div className="space-y-1">
+                <Label className="text-xs">Notes</Label>
+                <Input value={form.notes} maxLength={1000} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
               </div>
             </div>
-            <div className="space-y-1.5">
-              <Label>Notes</Label>
-              <Input placeholder="Internal notes..." value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
-            </div>
-          </div>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
-            <Button onClick={handleSave} disabled={saving}>
-              {saving ? "Saving..." : editingId ? "Update License" : "Create License"}
+            <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
+            <Button
+              disabled={save.isPending || !editing || !form}
+              onClick={() => editing && form && save.mutate({ row: editing, f: form })}
+            >
+              {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+/** Operator: how many devices each plan allows. Applies to every company without its own limit. */
+function PlanLimitsPanel() {
+  const queryClient = useQueryClient();
+  const limits = usePlanLimits();
+  const [draft, setDraft] = useState<Partial<Record<LicensePlan, string>>>({});
+
+  const save = useMutation({
+    mutationFn: async ({ plan, raw }: { plan: LicensePlan; raw: string }) => {
+      const n = parseDeviceLimit(raw);
+      if (n === undefined || n === null) throw new Error(`Devices must be a whole number between 1 and ${MAX_DEVICES}`);
+      const { data, error } = await supabase.from("subscription_plans")
+        .update({ max_devices: n, updated_at: new Date().toISOString() }).eq("plan", plan).select("plan");
+      if (error) throw new Error(error.message);
+      if (!data?.length) throw new Error("Plan not updated (no permission or row missing)");
+      return plan;
+    },
+    onSuccess: async (plan) => {
+      toast.success(`${PLAN_LABELS[plan]} plan saved`);
+      setDraft((d) => ({ ...d, [plan]: undefined }));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: PLANS_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: ["platform-license-overview"] }),
+        queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY }),
+      ]);
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
+  return (
+    <div className="bg-card border border-border rounded-xl shadow-card p-5 space-y-3">
+      <div className="flex items-center gap-2">
+        <Monitor className="h-4 w-4 text-primary" />
+        <h2 className="text-sm font-semibold">Devices per plan</h2>
+      </div>
+      {limits.error ? (
+        <p className="text-sm text-destructive">Failed to load plans: {limits.error.message}</p>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          {LICENSE_PLANS.map((p) => {
+            const current = limits.data?.[p];
+            const value = draft[p] ?? (current === undefined ? "" : String(current));
+            const changed = draft[p] !== undefined && draft[p] !== String(current);
+            return (
+              <div key={p} className="space-y-1">
+                <Label htmlFor={`plan-devices-${p}`} className="text-xs">{PLAN_LABELS[p]}</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id={`plan-devices-${p}`} type="number" min={1} max={MAX_DEVICES} value={value} disabled={limits.isLoading}
+                    onChange={(e) => setDraft((d) => ({ ...d, [p]: e.target.value }))}
+                  />
+                  <Button size="sm" className="h-10" disabled={!changed || save.isPending} onClick={() => save.mutate({ plan: p, raw: value })}>Save</Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <p className="text-[11px] text-muted-foreground">
+        Used by every company that has no limit of its own. Lowering a limit never removes devices; it blocks new ones.
+      </p>
+    </div>
+  );
+}
+
+interface KeyForm {
+  plan: LicensePlan;
+  max_seats: string;
+  max_devices: string;
+  duration_days: string;
+  redeem_by: string;
+  notes: string;
+}
+
+const DEFAULT_KEY_FORM: KeyForm = { plan: "pro", max_seats: String(PLAN_SEAT_DEFAULTS.pro), max_devices: "", duration_days: "365", redeem_by: "", notes: "" };
+
+function LicenseKeysPanel({ companyNames }: { companyNames: Map<string, string> }) {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const [issueOpen, setIssueOpen] = useState(false);
+  const [form, setForm] = useState<KeyForm>(DEFAULT_KEY_FORM);
+  const [issuedKey, setIssuedKey] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [revoking, setRevoking] = useState<LicenseKeyRow | null>(null);
+
+  const keys = useQuery({
+    queryKey: ["license-keys"],
+    queryFn: async (): Promise<LicenseKeyRow[]> => {
+      const { data, error } = await supabase
+        .from("license_keys")
+        .select("id, key_prefix, plan, max_seats, max_devices, duration_days, redeem_by, notes, created_at, redeemed_at, redeemed_company_id, revoked_at")
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (error) throw new Error(error.message);
+      return data ?? [];
+    },
+  });
+
+  const issue = useMutation({
+    mutationFn: async (f: KeyForm): Promise<string> => {
+      if (!user) throw new Error("Not signed in");
+      const seats = parseSeats(f.max_seats);
+      if (seats === null) throw new Error(`Seats must be a whole number between 1 and ${MAX_SEATS}`);
+      const devices = parseDeviceLimit(f.max_devices);
+      if (devices === undefined) throw new Error(DEVICE_LIMIT_ERROR);
+      const days = Number(f.duration_days);
+      if (!Number.isInteger(days) || days < 1 || days > 3660) throw new Error("Duration must be 1-3660 days");
+      if (f.notes.length > 500) throw new Error("Notes are limited to 500 characters");
+      const redeemBy = endOfDayIso(f.redeem_by);
+      if (redeemBy && Date.parse(redeemBy) <= Date.now()) throw new Error("Redeem-by date must be in the future");
+
+      const key = generateLicenseKey();
+      const { error } = await supabase.from("license_keys").insert({
+        key_hash: await sha256Hex(key),
+        key_prefix: key.slice(0, 5),
+        plan: f.plan,
+        max_seats: seats,
+        max_devices: devices,
+        duration_days: days,
+        redeem_by: redeemBy,
+        notes: f.notes.trim() || null,
+        created_by: user.id,
+      });
+      if (error) throw new Error(error.message);
+      return key;
+    },
+    onSuccess: async (key) => {
+      setIssuedKey(key);
+      setCopied(false);
+      setForm(DEFAULT_KEY_FORM);
+      await queryClient.invalidateQueries({ queryKey: ["license-keys"] });
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
+  const revoke = useMutation({
+    mutationFn: async (id: string) => {
+      const { data, error } = await supabase
+        .from("license_keys")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("id", id)
+        .is("redeemed_at", null)
+        .is("revoked_at", null)
+        .select("id");
+      if (error) throw new Error(error.message);
+      if (!data?.length) throw new Error("Key was already redeemed or revoked");
+    },
+    onSuccess: async () => {
+      toast.success("Key revoked");
+      setRevoking(null);
+      await queryClient.invalidateQueries({ queryKey: ["license-keys"] });
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
+  const keyState = (k: LicenseKeyRow): { label: string; cls: string } => {
+    if (k.revoked_at) return { label: "Revoked", cls: STATUS_COLORS.suspended };
+    if (k.redeemed_at) return { label: `Redeemed ${fmtDate(k.redeemed_at)}`, cls: STATUS_COLORS.active };
+    if (k.redeem_by && Date.parse(k.redeem_by) < Date.now()) return { label: "Lapsed", cls: STATUS_COLORS.expired };
+    return { label: "Unused", cls: STATUS_COLORS.trial };
+  };
+
+  const closeIssue = () => {
+    setIssueOpen(false);
+    setIssuedKey(null);
+  };
+
+  return (
+    <div className="bg-card border border-border rounded-xl shadow-card overflow-hidden">
+      <div className="px-5 py-4 border-b border-border flex items-center gap-2">
+        <KeyRound className="h-4 w-4 text-primary" />
+        <h2 className="text-sm font-semibold">License keys</h2>
+        <Button size="sm" className="ml-auto gap-1.5" onClick={() => setIssueOpen(true)}>
+          <Plus className="h-3.5 w-3.5" /> Issue key
+        </Button>
+      </div>
+      {keys.isLoading ? (
+        <div className="p-8 flex justify-center"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+      ) : keys.error ? (
+        <p className="p-5 text-sm text-destructive">Failed to load keys: {keys.error.message}</p>
+      ) : (keys.data ?? []).length === 0 ? (
+        <p className="p-5 text-sm text-muted-foreground">No keys issued yet.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/30 text-xs text-muted-foreground">
+              <tr>
+                <th className="text-left px-4 py-2 font-medium">Key</th>
+                <th className="text-left px-4 py-2 font-medium">Plan</th>
+                <th className="text-left px-4 py-2 font-medium">Devices</th>
+                <th className="text-left px-4 py-2 font-medium">Seats</th>
+                <th className="text-left px-4 py-2 font-medium">Days</th>
+                <th className="text-left px-4 py-2 font-medium">State</th>
+                <th className="text-left px-4 py-2 font-medium">Company / notes</th>
+                <th className="px-4 py-2" />
+              </tr>
+            </thead>
+            <tbody>
+              {(keys.data ?? []).map((k) => {
+                const st = keyState(k);
+                const canRevoke = !k.revoked_at && !k.redeemed_at;
+                return (
+                  <tr key={k.id} className="border-t border-border">
+                    <td className="px-4 py-2.5 font-mono text-xs">{k.key_prefix}-…</td>
+                    <td className="px-4 py-2.5"><PlanBadge plan={k.plan} /></td>
+                    <td className="px-4 py-2.5">{k.max_devices ?? "Plan"}</td>
+                    <td className="px-4 py-2.5">{k.max_seats}</td>
+                    <td className="px-4 py-2.5">{k.duration_days}</td>
+                    <td className="px-4 py-2.5"><Badge variant="outline" className={st.cls}>{st.label}</Badge></td>
+                    <td className="px-4 py-2.5 text-xs text-muted-foreground max-w-[220px] truncate">
+                      {k.redeemed_company_id ? companyNames.get(k.redeemed_company_id) ?? k.redeemed_company_id : k.notes ?? "—"}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      {canRevoke && (
+                        <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setRevoking(k)}>Revoke</Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Dialog open={issueOpen} onOpenChange={(o) => !o && closeIssue()}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{issuedKey ? "Key issued" : "Issue license key"}</DialogTitle>
+            <DialogDescription>
+              {issuedKey ? "Copy it now. Only a hash is stored; it cannot be shown again." : "Single-use key a company admin redeems on the License page."}
+            </DialogDescription>
+          </DialogHeader>
+          {issuedKey ? (
+            <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 p-3">
+              <code className="flex-1 font-mono text-sm tracking-widest break-all">{issuedKey}</code>
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={async () => {
+                  try {
+                    await copyText(issuedKey);
+                    setCopied(true);
+                  } catch (e) {
+                    toast.error(`Copy failed: ${errMsg(e)}`);
+                  }
+                }}
+              >
+                {copied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Plan</Label>
+                  <Select
+                    value={form.plan}
+                    onValueChange={(v) => isLicensePlan(v) && setForm({ ...form, plan: v, max_seats: String(PLAN_SEAT_DEFAULTS[v]) })}
+                  >
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>{LICENSE_PLANS.map((p) => <SelectItem key={p} value={p}>{PLAN_LABELS[p]}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Seats</Label>
+                  <Input type="number" min={1} max={MAX_SEATS} value={form.max_seats} onChange={(e) => setForm({ ...form, max_seats: e.target.value })} />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <Label htmlFor="key-max-devices" className="text-xs">Devices</Label>
+                  <Input id="key-max-devices" type="number" min={1} max={MAX_DEVICES} value={form.max_devices} placeholder="Plan's limit" onChange={(e) => setForm({ ...form, max_devices: e.target.value })} />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Duration (days)</Label>
+                  <Input type="number" min={1} max={3660} value={form.duration_days} onChange={(e) => setForm({ ...form, duration_days: e.target.value })} />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Redeem by (optional)</Label>
+                  <Input type="date" value={form.redeem_by} onChange={(e) => setForm({ ...form, redeem_by: e.target.value })} />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Notes (customer, order no.)</Label>
+                <Input value={form.notes} maxLength={500} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            {issuedKey ? (
+              <Button onClick={closeIssue}>Done</Button>
+            ) : (
+              <>
+                <Button variant="outline" onClick={closeIssue}>Cancel</Button>
+                <Button disabled={issue.isPending} onClick={() => issue.mutate(form)}>
+                  {issue.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Issue key"}
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={!!revoking} onOpenChange={(o) => !o && setRevoking(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revoke key {revoking?.key_prefix}-…?</AlertDialogTitle>
+            <AlertDialogDescription>It can no longer be redeemed. This cannot be undone.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={revoke.isPending}
+              onClick={(e) => {
+                e.preventDefault();
+                if (revoking) revoke.mutate(revoking.id);
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Revoke
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+// ─────────────────────────────── Page ───────────────────────────────
+
+export default function AdminLicenses() {
+  const { data: license } = useLicense();
+  return (
+    <AppLayout title="License" subtitle="Plan, devices, seats and license keys">
+      <div className="space-y-6 max-w-5xl">
+        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors">← Back to Settings</Link>
+        <CompanyLicenseCard />
+        {license?.isPlatformAdmin && <PlatformLicenses />}
+      </div>
     </AppLayout>
   );
 }

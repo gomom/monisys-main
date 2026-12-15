@@ -1,6 +1,4 @@
-
-
-import { useState, useEffect, useCallback, useRef, useId } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 
 export type ComputedStatus = "active" | "idle" | "offline";
@@ -38,7 +36,6 @@ export function useDeviceStatuses() {
   const [statuses, setStatuses] = useState<Record<string, DeviceStatusInfo>>({});
   const [loading, setLoading] = useState(true);
   const mountedRef = useRef(true);
-  const channelId = useId();
 
   const fetchStatuses = useCallback(async () => {
     try {
@@ -135,7 +132,7 @@ export function useDeviceStatuses() {
 
     // Realtime subscriptions
     const channel = supabase
-      .channel(`device-status-${channelId}`)
+      .channel("device-status-realtime")
       .on("postgres_changes", { event: "*", schema: "public", table: "events" }, () => {
         fetchStatuses();
       })

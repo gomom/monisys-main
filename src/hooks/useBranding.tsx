@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/hooks/useAuth";
 import { useEffect } from "react";
 
 export interface BrandingSettings {
@@ -124,16 +125,18 @@ function applyBranding(b: BrandingSettings) {
 }
 
 export function useBranding() {
+  const { user } = useAuth();
   const query = useQuery({
-    queryKey: ["branding"],
+    // Per signed-in user: signed out, RLS hides branding (defaults apply); after sign-in, load it.
+    queryKey: ["branding", user?.id ?? null],
     queryFn: async () => {
       const { data, error } = await supabase
-        .from("branding" as any)
+        .from("branding")
         .select("*")
         .limit(1)
-        .single();
+        .maybeSingle();
       if (error) throw error;
-      return data as unknown as BrandingSettings;
+      return (data ?? null) as unknown as BrandingSettings | null;
     },
     staleTime: 1000 * 60 * 5,
   });

@@ -1,0 +1,99 @@
+# API gateway: the single public entry point for browsers and agents.
+# Upstreams come from env (AUTH_URL, REST_URL, ...) so each service can live on another host.
+# Variables in proxy_pass make nginx resolve at request time: the gateway starts even if a
+# backend host is down, and DNS changes are picked up.
+
+resolver ${GATEWAY_RESOLVER} valid=30s ipv6=off;
+
+# CORS: only the web UI origin(s) may call the API from a browser. Agents send no Origin.
+map $http_origin $cors_origin {
+  default "";
+  "${SITE_URL}" $http_origin;
+  "${CORS_EXTRA_ORIGIN}" $http_origin;
+}
+
+map $http_upgrade $connection_upgrade {
+  default upgrade;
+  ''      close;
+}
+
+server {
+  listen 8000;
+  server_name _;
+
+  proxy_http_version 1.1;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header X-Forwarded-Host $host;
+  proxy_read_timeout 120s;
+  proxy_send_timeout 120s;
+  client_max_body_size 1m;
+
+  # One consistent set of CORS headers (upstreams' own are dropped to avoid duplicates).
+  proxy_hide_header Access-Control-Allow-Origin;
+  proxy_hide_header Access-Control-Allow-Methods;
+  proxy_hide_header Access-Control-Allow-Headers;
+  proxy_hide_header Access-Control-Allow-Credentials;
+  proxy_hide_header Access-Control-Expose-Headers;
+  proxy_hide_header Access-Control-Max-Age;
+  # Server-level headers (with "always") also apply to the 204 preflight below.
+  # Locations must not use add_header, or these stop being inherited.
+  add_header Access-Control-Allow-Origin $cors_origin always;
+  add_header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD" always;
+  add_header Access-Control-Allow-Headers $http_access_control_request_headers always;
+  add_header Access-Control-Expose-Headers "*" always;
+  add_header Access-Control-Max-Age 3600 always;
+  add_header Vary Origin always;
+
+  if ($request_method = OPTIONS) {
+    return 204;
+  }
+
+  set $auth_upstream ${AUTH_URL};
+  set $rest_upstream ${REST_URL};
+  set $realtime_upstream ${REALTIME_URL};
+  set $storage_upstream ${STORAGE_URL};
+  set $functions_upstream ${FUNCTIONS_URL};
+
+  location = /health {
+    access_log off;
+    default_type text/plain;
+    return 200 "ok\n";
+  }
+
+  location /auth/v1/ {
+    rewrite ^/auth/v1/(.*)$ /$1 break;
+    proxy_pass $auth_upstream;
+  }
+
+  location /rest/v1/ {
+    rewrite ^/rest/v1/(.*)$ /$1 break;
+    proxy_pass $rest_upstream;
+  }
+
+  location /realtime/v1/ {
+    rewrite ^/realtime/v1/(.*)$ /socket/$1 break;
+    proxy_pass $realtime_upstream;
+    # Realtime picks the tenant from the Host's first label ("realtime-dev").
+    proxy_set_header Host realtime-dev.supabase-realtime;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_read_timeout 3600s;
+  }
+
+  location /storage/v1/ {
+    rewrite ^/storage/v1/(.*)$ /$1 break;
+    proxy_pass $storage_upstream;
+    client_max_body_size 50m;
+  }
+
+  location /functions/v1/ {
+    rewrite ^/functions/v1/(.*)$ /$1 break;
+    proxy_pass $functions_upstream;
+    client_max_body_size 26m; # agent-ingest accepts 25 MB bodies
+  }
+
+  location / {
+    return 404;
+  }
+}

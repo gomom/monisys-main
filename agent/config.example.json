@@ -1,0 +1,13 @@
+{
+  "server_url": "https://api.monitor.example.com",
+  "api_key": "msk_REPLACE_WITH_AGENT_KEY",
+
+  "screenshot_interval": 300,
+  "screenshot_quality": 60,
+  "monitor_screenshots": true,
+  "monitor_files": true,
+  "monitor_usb": true,
+  "heartbeat_interval": 60,
+  "batch_size": 10,
+  "file_watch_paths": ["~/Documents", "~/Desktop", "~/Downloads"]
+}

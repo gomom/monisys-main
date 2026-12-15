@@ -1,51 +1,40 @@
 import { useState, useMemo } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
-import { useAuth } from "@/hooks/useAuth";
 import { useDevices } from "@/hooks/useSupabaseData";
+import { useLicense } from "@/hooks/useLicense";
+import { deviceLimitNotice } from "@/lib/license-config";
 import { useDeviceStatuses, getStatusBadgeClasses, getStatusLabel, type ComputedStatus } from "@/hooks/useDeviceStatus";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import {
-  Dialog, DialogContent, DialogDescription, DialogFooter,
-  DialogHeader, DialogTitle,
-} from "@/components/ui/dialog";
 import { DeviceDetailsDialog } from "@/components/devices/DeviceDetailsDialog";
 import { supabase } from "@/integrations/supabase/client";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { useQuery } from "@tanstack/react-query";
 import {
-  Monitor, Loader2, Search, LayoutGrid, List, Plus, Tag,
-  ArrowUpDown, Wifi, WifiOff, Layers, Activity, Clock
+  Monitor, Loader2, Search, LayoutGrid, List,
+  AlertTriangle, ArrowUpDown, Wifi, WifiOff, Layers, Activity, Clock
 } from "lucide-react";
+import type { Tables } from "@/integrations/supabase/types";
 
 type ViewMode = "grid" | "table";
 type StatusFilter = "all" | "online" | "offline";
 type SortField = "device_id" | "username" | "last_seen" | "status";
 
-// A manually pre-registered device that the agent hasn't checked into yet has never
-// actually been "offline" — it just hasn't connected for the first time.
-const isAwaitingCheckIn = (device: any) => device.registration_source === "manual" && !device.last_seen;
-
 const DevicesPage = () => {
-  const { user, profile } = useAuth();
-  const queryClient = useQueryClient();
   const { data: devices, isLoading } = useDevices();
   const { statuses: deviceStatuses } = useDeviceStatuses();
+  const { data: license } = useLicense();
+  const limitNotice = license ? deviceLimitNotice(license.usedDevices, license.maxDevices) : null;
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [deptFilter, setDeptFilter] = useState<string>("all");
   const [sortField, setSortField] = useState<SortField>("last_seen");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
-  const [selectedDevice, setSelectedDevice] = useState<any>(null);
+  const [selectedDevice, setSelectedDevice] = useState<Tables<"devices"> | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [addDeviceOpen, setAddDeviceOpen] = useState(false);
-  const [newDeviceId, setNewDeviceId] = useState("");
-  const [newDeviceDept, setNewDeviceDept] = useState("");
 
   const { data: departments } = useQuery({
     queryKey: ["departments-all"],
@@ -56,49 +45,6 @@ const DevicesPage = () => {
     },
   });
 
-  const addDevice = useMutation({
-    mutationFn: async ({ deviceId, departmentId }: { deviceId: string; departmentId: string }) => {
-      const { error } = await supabase.from("devices").insert({
-        device_id: deviceId,
-        company_id: profile?.company_id ?? null,
-        department_id: departmentId || null,
-        registration_source: "manual",
-        registered_by: user?.id ?? null,
-        status: "offline",
-        // devices.last_seen defaults to now() at the column level — without this
-        // explicit override, a device that has never actually checked in would
-        // immediately look like it has a fresh last_seen, defeating
-        // isAwaitingCheckIn() and showing a misleading "Idle"/"Offline" badge
-        // instead of "Awaiting Check-in".
-        last_seen: null,
-      });
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["devices"] });
-      setAddDeviceOpen(false);
-      setNewDeviceId("");
-      setNewDeviceDept("");
-      toast.success("Device pre-registered — it'll link up automatically once the agent checks in with this Device ID");
-    },
-    onError: (err: Error) => {
-      if (err.message.includes("duplicate key") || err.message.includes("devices_device_id_key")) {
-        toast.error("A device with this Device ID already exists");
-      } else {
-        toast.error(err.message);
-      }
-    },
-  });
-
-  const handleAddDevice = () => {
-    const deviceId = newDeviceId.trim();
-    if (!deviceId) {
-      toast.error("Device ID is required");
-      return;
-    }
-    addDevice.mutate({ deviceId, departmentId: newDeviceDept });
-  };
-
   const deptMap = useMemo(() => {
     const map: Record<string, string> = {};
     (departments ?? []).forEach((d) => { map[d.id] = d.name; });
@@ -106,7 +52,7 @@ const DevicesPage = () => {
   }, [departments]);
 
   const filteredDevices = useMemo(() => {
-    let list = (devices ?? []) as any[];
+    let list: Tables<"devices">[] = devices ?? [];
     if (search) {
       const q = search.toLowerCase();
       list = list.filter(
@@ -118,11 +64,7 @@ const DevicesPage = () => {
       );
     }
     if (statusFilter !== "all") {
-      list = list.filter((d) => {
-        const cs = deviceStatuses[d.device_id]?.status ?? "offline";
-        if (statusFilter === "online") return cs === "active" || cs === "idle";
-        return cs === "offline";
-      });
+      list = list.filter((d) => d.status === statusFilter);
     }
     if (deptFilter !== "all") {
       if (deptFilter === "unassigned") {
@@ -143,26 +85,31 @@ const DevicesPage = () => {
       return aVal.localeCompare(bVal);
     });
     return list;
-  }, [devices, search, statusFilter, deptFilter, sortField, deviceStatuses]);
+  }, [devices, search, statusFilter, deptFilter, sortField]);
 
   // Use computed statuses for counts
   const activeCount = Object.values(deviceStatuses).filter((s) => s.status === "active").length;
   const idleCount = Object.values(deviceStatuses).filter((s) => s.status === "idle").length;
   const offlineCount = Object.values(deviceStatuses).filter((s) => s.status === "offline").length;
 
-  const openDevice = (device: any) => {
+  const openDevice = (device: Tables<"devices">) => {
     setSelectedDevice(device);
     setDetailsOpen(true);
   };
 
   return (
     <AppLayout title="Devices" subtitle="Connected device inventory">
+      {limitNotice && (
+        <div role="alert" className="mb-4 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> <span>{limitNotice}</span>
+        </div>
+      )}
       {/* Stats bar */}
       <div className="flex flex-wrap gap-3 mb-5">
         <div className="glass-card rounded-lg px-4 py-2.5 flex items-center gap-2">
           <Monitor className="h-4 w-4 text-primary" />
           <span className="text-sm font-semibold text-foreground">{(devices ?? []).length}</span>
-          <span className="text-xs text-muted-foreground">Total</span>
+          <span className="text-xs text-muted-foreground">{license?.maxDevices ? `of ${license.maxDevices} devices` : "Total"}</span>
         </div>
         <div className="glass-card rounded-lg px-4 py-2.5 flex items-center gap-2">
           <Activity className="h-4 w-4 text-emerald-500" />
@@ -228,9 +175,6 @@ const DevicesPage = () => {
             <List className="h-4 w-4" />
           </Button>
         </div>
-        <Button size="sm" className="gap-1.5 ml-auto" onClick={() => setAddDeviceOpen(true)}>
-          <Plus className="h-3.5 w-3.5" /> Add Device
-        </Button>
       </div>
 
       {/* Content */}
@@ -249,7 +193,7 @@ const DevicesPage = () => {
         </div>
       ) : viewMode === "grid" ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {filteredDevices.map((device: any) => (
+          {filteredDevices.map((device) => (
             <button
               key={device.id}
               onClick={() => openDevice(device)}
@@ -261,47 +205,30 @@ const DevicesPage = () => {
                     <Monitor className="h-5 w-5 text-foreground group-hover:text-primary transition-colors" />
                   </div>
                   <div>
-                    <div className="flex items-center gap-1.5">
-                      <p className="text-sm font-semibold text-foreground font-mono">{device.device_id}</p>
-                      {device.registration_source === "manual" && (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Tag className="h-3 w-3 text-primary shrink-0" />
-                          </TooltipTrigger>
-                          <TooltipContent side="top" className="text-xs">Pre-registered by an admin</TooltipContent>
-                        </Tooltip>
-                      )}
-                    </div>
+                    <p className="text-sm font-semibold text-foreground font-mono">{device.device_id}</p>
                     <p className="text-xs text-muted-foreground">{device.username ?? "—"}</p>
                   </div>
                 </div>
                 <TooltipProvider>
-                  {isAwaitingCheckIn(device) ? (
-                    <Badge variant="outline" className="text-xs border bg-muted text-muted-foreground border-border">
-                      <span className="inline-block h-1.5 w-1.5 rounded-full mr-1.5 bg-muted-foreground" />
-                      Awaiting Check-in
-                    </Badge>
-                  ) : (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Badge
-                          variant="outline"
-                          className={cn("text-xs border", getStatusBadgeClasses((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus))}
-                        >
-                          <span className={cn("inline-block h-1.5 w-1.5 rounded-full mr-1.5",
-                            (deviceStatuses[device.device_id]?.status ?? "offline") === "active" ? "bg-emerald-500" :
-                            (deviceStatuses[device.device_id]?.status ?? "offline") === "idle" ? "bg-amber-500" : "bg-muted-foreground"
-                          )} />
-                          {getStatusLabel((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus)}
-                        </Badge>
-                      </TooltipTrigger>
-                      <TooltipContent side="top" className="text-xs space-y-1">
-                        <p><strong>Last App:</strong> {deviceStatuses[device.device_id]?.last_app || "—"}</p>
-                        <p><strong>Last Activity:</strong> {deviceStatuses[device.device_id]?.last_activity ? new Date(deviceStatuses[device.device_id].last_activity!).toLocaleTimeString() : "—"}</p>
-                        <p><strong>Last Seen:</strong> {deviceStatuses[device.device_id]?.last_seen ? new Date(deviceStatuses[device.device_id].last_seen!).toLocaleTimeString() : "—"}</p>
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Badge
+                        variant="outline"
+                        className={cn("text-xs border", getStatusBadgeClasses((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus))}
+                      >
+                        <span className={cn("inline-block h-1.5 w-1.5 rounded-full mr-1.5",
+                          (deviceStatuses[device.device_id]?.status ?? "offline") === "active" ? "bg-emerald-500" :
+                          (deviceStatuses[device.device_id]?.status ?? "offline") === "idle" ? "bg-amber-500" : "bg-muted-foreground"
+                        )} />
+                        {getStatusLabel((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus)}
+                      </Badge>
+                    </TooltipTrigger>
+                    <TooltipContent side="top" className="text-xs space-y-1">
+                      <p><strong>Last App:</strong> {deviceStatuses[device.device_id]?.last_app || "—"}</p>
+                      <p><strong>Last Activity:</strong> {deviceStatuses[device.device_id]?.last_activity ? new Date(deviceStatuses[device.device_id].last_activity!).toLocaleTimeString() : "—"}</p>
+                      <p><strong>Last Seen:</strong> {deviceStatuses[device.device_id]?.last_seen ? new Date(deviceStatuses[device.device_id].last_seen!).toLocaleTimeString() : "—"}</p>
+                    </TooltipContent>
+                  </Tooltip>
                 </TooltipProvider>
               </div>
               <div className="mt-4 space-y-2">
@@ -347,47 +274,28 @@ const DevicesPage = () => {
                 </tr>
               </thead>
               <tbody>
-                {filteredDevices.map((device: any) => (
+                {filteredDevices.map((device) => (
                   <tr
                     key={device.id}
                     onClick={() => openDevice(device)}
                     className="border-b border-border/50 hover:bg-accent/30 cursor-pointer transition-colors"
                   >
-                    <td className="p-3 font-mono text-xs font-medium text-foreground">
-                      <div className="flex items-center gap-1.5">
-                        {device.device_id}
-                        {device.registration_source === "manual" && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Tag className="h-3 w-3 text-primary shrink-0" />
-                            </TooltipTrigger>
-                            <TooltipContent side="top" className="text-xs">Pre-registered by an admin</TooltipContent>
-                          </Tooltip>
-                        )}
-                      </div>
-                    </td>
+                    <td className="p-3 font-mono text-xs font-medium text-foreground">{device.device_id}</td>
                     <td className="p-3 text-foreground">{device.username ?? "—"}</td>
                     <td className="p-3 text-muted-foreground hidden md:table-cell">{device.department_id ? (deptMap[device.department_id] ?? "—") : "—"}</td>
                     <td className="p-3 text-muted-foreground hidden md:table-cell">{device.os ?? "—"}</td>
                     <td className="p-3 font-mono text-xs text-muted-foreground hidden lg:table-cell">{device.ip_address ?? "—"}</td>
                     <td className="p-3">
-                      {isAwaitingCheckIn(device) ? (
-                        <Badge variant="outline" className="text-xs border bg-muted text-muted-foreground border-border">
-                          <span className="inline-block h-1.5 w-1.5 rounded-full mr-1.5 bg-muted-foreground" />
-                          Awaiting Check-in
-                        </Badge>
-                      ) : (
-                        <Badge
-                          variant="outline"
-                          className={cn("text-xs border", getStatusBadgeClasses((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus))}
-                        >
-                          <span className={cn("inline-block h-1.5 w-1.5 rounded-full mr-1.5",
-                            (deviceStatuses[device.device_id]?.status ?? "offline") === "active" ? "bg-emerald-500" :
-                            (deviceStatuses[device.device_id]?.status ?? "offline") === "idle" ? "bg-amber-500" : "bg-muted-foreground"
-                          )} />
-                          {getStatusLabel((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus)}
-                        </Badge>
-                      )}
+                      <Badge
+                        variant="outline"
+                        className={cn("text-xs border", getStatusBadgeClasses((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus))}
+                      >
+                        <span className={cn("inline-block h-1.5 w-1.5 rounded-full mr-1.5",
+                          (deviceStatuses[device.device_id]?.status ?? "offline") === "active" ? "bg-emerald-500" :
+                          (deviceStatuses[device.device_id]?.status ?? "offline") === "idle" ? "bg-amber-500" : "bg-muted-foreground"
+                        )} />
+                        {getStatusLabel((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus)}
+                      </Badge>
                     </td>
                     <td className="p-3 text-xs text-muted-foreground hidden md:table-cell">
                       {device.last_seen ? new Date(device.last_seen).toLocaleString() : "—"}
@@ -405,53 +313,6 @@ const DevicesPage = () => {
         open={detailsOpen}
         onOpenChange={setDetailsOpen}
       />
-
-      <Dialog open={addDeviceOpen} onOpenChange={setAddDeviceOpen}>
-        <DialogContent className="sm:max-w-[440px]">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Plus className="h-4 w-4 text-primary" /> Add Device
-            </DialogTitle>
-            <DialogDescription>
-              Pre-register a device before its agent ever checks in. Once the agent on that
-              machine sends its first event with this exact Device ID, it links up automatically.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-2">
-            <div>
-              <Label className="text-xs">Device ID *</Label>
-              <Input
-                placeholder="e.g. win-a1b2c3d4e5f6"
-                value={newDeviceId}
-                onChange={(e) => setNewDeviceId(e.target.value)}
-                className="mt-1 h-8 text-xs font-mono"
-              />
-              <p className="text-[11px] text-muted-foreground mt-1">
-                Must exactly match the <code className="bg-accent px-1 py-0.5 rounded">device_id</code> set in that machine's <code className="bg-accent px-1 py-0.5 rounded">config.json</code>.
-              </p>
-            </div>
-            <div>
-              <Label className="text-xs">Department <span className="text-muted-foreground">(optional)</span></Label>
-              <Select value={newDeviceDept || "none"} onValueChange={(v) => setNewDeviceDept(v === "none" ? "" : v)}>
-                <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Unassigned" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">Unassigned</SelectItem>
-                  {(departments ?? []).map((d) => (
-                    <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setAddDeviceOpen(false)} disabled={addDevice.isPending}>Cancel</Button>
-            <Button onClick={handleAddDevice} disabled={addDevice.isPending || !newDeviceId.trim()}>
-              {addDevice.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" /> : <Plus className="h-3.5 w-3.5 mr-1" />}
-              Add Device
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </AppLayout>
   );
 };

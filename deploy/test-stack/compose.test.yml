@@ -1,0 +1,19 @@
+# TEST ONLY: overlay for a throw-away copy of the stack ("monisys-test"), used to run the
+# deploy/native/spike/*-smoke-*.sh suites when the native spike is not available. It reuses the
+# locally built images and mounts the current code instead of rebuilding (no downloads):
+#   functions: a copy of supabase/functions + deploy/functions/main in $TEST_STACK_DIR/functions
+#   bootstrap: supabase/migrations
+#   web: a dist/ built on the host into $TEST_STACK_DIR/web-html
+# Never use for production. Started by deploy/test-stack/up.sh.
+services:
+  functions:
+    volumes:
+      - ${TEST_STACK_DIR:?set TEST_STACK_DIR}/functions:/home/deno/functions:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  bootstrap:
+    volumes:
+      - ../supabase/migrations:/bootstrap/migrations:ro
+  web:
+    volumes:
+      - ${TEST_STACK_DIR:?set TEST_STACK_DIR}/web-html:/usr/share/nginx/html

@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Eye, EyeOff, AlertCircle, Loader2, Shield } from "lucide-react";
+import { API_URL } from "@/lib/apiUrl";
+import { describeAuthError } from "@/lib/authErrors";
 
 const LoginPage = () => {
   const navigate = useNavigate();
@@ -22,7 +24,7 @@ const LoginPage = () => {
     const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
     setLoading(false);
     if (err) {
-      setError(err.message);
+      setError(describeAuthError(err, API_URL));
     } else {
       navigate("/");
     }

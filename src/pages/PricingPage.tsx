@@ -17,6 +17,7 @@ const plans = [
     icon: Zap,
     badge: null,
     features: [
+      "Up to 10 devices",
       "Up to 5 seats",
       "Dashboard & User Management",
       "Activity Timeline",
@@ -39,6 +40,7 @@ const plans = [
     icon: Star,
     badge: "Most Popular",
     features: [
+      "Up to 50 devices",
       "Up to 25 seats",
       "Everything in Starter",
       "Productivity Analytics",
@@ -62,6 +64,7 @@ const plans = [
     icon: Building2,
     badge: "Custom",
     features: [
+      "Unlimited devices",
       "Unlimited seats",
       "Everything in Pro",
       "License Management",

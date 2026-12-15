@@ -1,6 +1,5 @@
 import { AppLayout } from "@/components/layout/AppLayout";
 import { supabase } from "@/integrations/supabase/client";
-import { logAuditAction } from "@/lib/audit-log";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +14,9 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Link } from "react-router-dom";
 import { Input } from "@/components/ui/input";
+import { useConfirmChange } from "@/hooks/useConfirmChange";
+import { withReason } from "@/lib/changeReason";
+import { ROLE_OPTIONS } from "@/lib/roles";
 
 const roleBadge: Record<string, string> = {
   admin: "bg-destructive/10 text-destructive border-destructive/20",
@@ -70,36 +72,43 @@ export default function AdminRoleAssignments() {
   const getDepartmentName = (id: string | null) => departments?.find(d => d.id === id)?.name ?? "—";
   const filteredDepts = (companyId: string) => departments?.filter(d => d.company_id === companyId) ?? [];
 
+  const { confirm, dialog } = useConfirmChange();
+  const roleText = (role: string) => ROLE_OPTIONS.find((r) => r.value === role)?.description ?? role;
   const addRole = useMutation({
     mutationFn: async (assignment: typeof newAssignment) => {
-      const { error } = await supabase.from("user_roles").insert({
+      const who = getProfile(assignment.userId)?.email ?? "this user";
+      const scope = assignment.departmentId ? getDepartmentName(assignment.departmentId) : getCompanyName(assignment.companyId || null);
+      const reason = await confirm({
+        title: `Give ${who} the ${assignment.role} role?`, actionLabel: "Give role",
+        consequences: [`Scope: ${scope}.`, `They get: ${roleText(assignment.role)}.`],
+      });
+      if (reason === null) throw new Error("Cancelled");
+      const { error } = await withReason(supabase.from("user_roles").insert({
         user_id: assignment.userId,
-        role: assignment.role as "admin" | "manager" | "viewer",
+        role: assignment.role as "admin" | "manager" | "viewer" | "employee",
         company_id: assignment.companyId || null,
         department_id: assignment.departmentId || null,
-      });
+      }), reason);
       if (error) throw error;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["role-assignments"] });
       setShowAdd(false);
       setNewAssignment({ userId: "", role: "viewer", companyId: "", departmentId: "" });
-      logAuditAction("assign_role", "user_roles", newAssignment.userId, { role: newAssignment.role, company_id: newAssignment.companyId });
       toast.success("Role assignment added");
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (err: Error) => { if (err.message !== "Cancelled") toast.error(err.message); },
   });
 
   const removeRole = useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("user_roles").delete().eq("id", id);
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
+      const { error } = await withReason(supabase.from("user_roles").delete().eq("id", id), reason);
       if (error) throw error;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["role-assignments"] });
       queryClient.invalidateQueries({ queryKey: ["admin-roles"] });
       setDeleteTarget(null);
-      logAuditAction("remove_role", "user_roles", deleteTarget?.id || undefined);
       toast.success("Role assignment removed");
     },
     onError: (err: Error) => toast.error(err.message),
@@ -113,9 +122,10 @@ export default function AdminRoleAssignments() {
   });
 
   return (
-    <AppLayout title="Admin — Role Assignments" subtitle="Manage scoped role assignments per company or department">
+    <AppLayout title="Role Assignments" subtitle="Manage scoped role assignments per company or department">
+      {dialog}
       <div className="space-y-4 max-w-5xl">
-        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Admin Panel</Link>
+        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Settings</Link>
 
         <div className="flex items-center gap-3 flex-wrap">
           <div className="relative flex-1 min-w-[180px] max-w-sm">
@@ -163,20 +173,20 @@ export default function AdminRoleAssignments() {
                           </Badge>
                         </td>
                         <td className="px-4 py-3">
-                          {(r as any).company_id ? (
+                          {r.company_id ? (
                             <div className="flex items-center gap-1.5 text-xs text-foreground">
                               <Building2 className="h-3 w-3 text-muted-foreground" />
-                              {getCompanyName((r as any).company_id)}
+                              {getCompanyName(r.company_id)}
                             </div>
                           ) : (
                             <span className="text-[10px] text-muted-foreground italic">Global</span>
                           )}
                         </td>
                         <td className="px-4 py-3">
-                          {(r as any).department_id ? (
+                          {r.department_id ? (
                             <div className="flex items-center gap-1.5 text-xs text-foreground">
                               <Users className="h-3 w-3 text-muted-foreground" />
-                              {getDepartmentName((r as any).department_id)}
+                              {getDepartmentName(r.department_id)}
                             </div>
                           ) : (
                             <span className="text-[10px] text-muted-foreground italic">All departments</span>
@@ -228,6 +238,7 @@ export default function AdminRoleAssignments() {
                   <SelectItem value="admin">Admin</SelectItem>
                   <SelectItem value="manager">Manager</SelectItem>
                   <SelectItem value="viewer">Viewer</SelectItem>
+                  <SelectItem value="employee">Employee (own activity only)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -285,7 +296,14 @@ export default function AdminRoleAssignments() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={() => deleteTarget && removeRole.mutate(deleteTarget.id)}>
+            <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={async () => {
+              if (!deleteTarget) return;
+              const reason = await confirm({
+                title: "Remove this role?", actionLabel: "Remove role", destructive: true,
+                consequences: ["They lose the access this role gave them, at their next page load.", "If it was their only role, they can no longer see monitoring data."],
+              });
+              if (reason !== null) removeRole.mutate({ id: deleteTarget.id, reason });
+            }}>
               Remove
             </AlertDialogAction>
           </AlertDialogFooter>

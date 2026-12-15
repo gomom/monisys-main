@@ -1,41 +1,43 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { bearerToken, corsHeaders, json, optionalEnv, requireEnv, timingSafeEqual } from "../_shared/http.ts";
+import { withRequestLog } from "../_shared/log.ts";
+import { serviceLogClient } from "../_shared/log-client.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type",
-};
+// System job. Callers must present either the service-role key as a Bearer token
+// or `x-cron-secret` matching the CRON_SECRET function secret. Fails closed.
+function isAuthorized(req: Request, serviceRoleKey: string): boolean {
+  const token = bearerToken(req);
+  if (token && timingSafeEqual(token, serviceRoleKey)) return true;
 
-Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
-  }
+  const cronSecret = optionalEnv("CRON_SECRET");
+  const presented = req.headers.get("x-cron-secret");
+  return !!cronSecret && cronSecret.length >= 16 && !!presented && timingSafeEqual(presented, cronSecret);
+}
+
+Deno.serve(withRequestLog("edge.sessions", async (req, log) => {
+  if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
+  if (req.method !== "POST" && req.method !== "GET") return json({ error: "Method not allowed" }, 405);
 
   try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const supabase = createClient(supabaseUrl, serviceRoleKey);
+    const serviceRoleKey = requireEnv("SUPABASE_SERVICE_ROLE_KEY");
+    if (!isAuthorized(req, serviceRoleKey)) return json({ error: "Unauthorized" }, 401);
 
-    const { data, error } = await supabase.rpc("cleanup_stale_sessions");
-
+    const db = createClient(requireEnv("SUPABASE_URL"), serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data, error } = await db.rpc("cleanup_stale_sessions");
     if (error) {
-      console.error("Cleanup error:", error);
-      return new Response(JSON.stringify({ error: error.message }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      console.error("cleanup_stale_sessions failed:", error.message);
+      log.error(`Stale session cleanup failed: ${error.message}`, { event: "sessions.cleanup_failed" });
+      return json({ error: "Cleanup failed" }, 500);
     }
 
-    console.log(`Processed ${data} sessions (reactivated/ended/idled)`);
-    return new Response(
-      JSON.stringify({ cleaned: data }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    console.log(`Marked ${data} sessions as idle`);
+    if (typeof data === "number" && data > 0) log.info(`Marked ${data} stale sessions as idle`, { event: "sessions.cleaned", context: { sessions: data } });
+    return json({ cleaned: data });
   } catch (err) {
-    console.error("Unexpected error:", err);
-    return new Response(JSON.stringify({ error: String(err) }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    console.error("cleanup-stale-sessions failed:", err instanceof Error ? err.message : String(err));
+    log.error("Stale session cleanup failed", { event: "request.unhandled", error: err });
+    return json({ error: "Internal server error" }, 500);
   }
-});
+}, { getClient: serviceLogClient }));

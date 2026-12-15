@@ -1,14 +1,6 @@
 # Logs
 logs
 *.log
-
-# Agent runtime artifacts (agent/*/run.sh, run.ps1)
-agent/*/.venv
-agent/*/agent.pid
-
-# Storage Monitoring CSV event logger runtime artifacts (scripts/run_events_logger.sh)
-/events
-scripts/events_logger.pid
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -20,23 +12,6 @@ dist
 dist-ssr
 *.local
 
-# Secrets / local env files (not the .env.local.example template)
-.env
-.env_old
-supabase/functions/.env
-
-# Machine-local tool config
-.claude/settings.local.json
-.codex
-
-# Python bytecode
-__pycache__/
-*.pyc
-
-# Supabase CLI local runtime state
-supabase/.branches
-supabase/.temp
-
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -47,3 +22,26 @@ supabase/.temp
 *.njsproj
 *.sln
 *.sw?
+
+# Local env files (real keys). Commit .env.example only.
+.env
+.env.*
+!.env.example
+
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Vite dep cache when node_modules is read-only
+.vite-cache/
+
+# Agent build outputs
+agent/build/
+agent/dist/
+agent/.venv-*/
+__pycache__/
+
+# Install packages (deploy/package/build.sh)
+release/

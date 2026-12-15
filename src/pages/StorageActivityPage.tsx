@@ -1,12 +1,13 @@
 import { AppLayout } from "@/components/layout/AppLayout";
-import { normalizeFileEventAction, useEvents, useFileEventsPage } from "@/hooks/useSupabaseData";
+import { useEvents, useDevices } from "@/hooks/useSupabaseData";
+import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
 import {
   HardDrive, FolderOpen, FileText, Trash2, FilePlus, Loader2, Search,
   PenLine, Eye, Download, Upload, ArrowUpDown, ChevronLeft, ChevronRight, X, Clock, Monitor, User,
   BarChart3, Activity, FileDown, Zap, Users, Laptop, TrendingUp, TrendingDown,
   File, FileImage, FileSpreadsheet, FileCode, FileArchive, AlertTriangle, CheckCircle2,
-  ArrowRight, RefreshCw, Filter, AppWindow, Folder, ExternalLink
+  ArrowRight, RefreshCw, Filter
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -34,55 +35,27 @@ import {
 } from "recharts";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
+import type { Tables } from "@/integrations/supabase/types";
 
 // ─── Config ───
 const actionConfig: Record<string, { icon: typeof FileText; label: string; color: string; bg: string; glow: string }> = {
-  created:       { icon: FilePlus,  label: "Created",         color: "text-emerald-400", bg: "bg-emerald-500/10", glow: "shadow-emerald-500/20" },
-  modified:      { icon: PenLine,   label: "Modified",        color: "text-blue-400",    bg: "bg-blue-500/10",    glow: "shadow-blue-500/20" },
-  deleted:       { icon: Trash2,    label: "Deleted",          color: "text-red-400",     bg: "bg-red-500/10",     glow: "shadow-red-500/20" },
-  renamed:       { icon: FileText,  label: "Renamed",         color: "text-amber-400",   bg: "bg-amber-500/10",   glow: "shadow-amber-500/20" },
-  opened:        { icon: Eye,       label: "Opened",          color: "text-violet-400",  bg: "bg-violet-500/10",  glow: "shadow-violet-500/20" },
-  uploaded:      { icon: Upload,    label: "Uploaded",        color: "text-cyan-400",    bg: "bg-cyan-500/10",    glow: "shadow-cyan-500/20" },
-  downloaded:    { icon: Download,  label: "Downloaded",      color: "text-pink-400",    bg: "bg-pink-500/10",    glow: "shadow-pink-500/20" },
-  usb_copy_to:   { icon: Upload,    label: "USB Copy To",     color: "text-orange-400",  bg: "bg-orange-500/10",  glow: "shadow-orange-500/20" },
-  usb_copy_from: { icon: Download,  label: "USB Copy From",   color: "text-yellow-400",  bg: "bg-yellow-500/10",  glow: "shadow-yellow-500/20" },
-  usb_deleted:   { icon: Trash2,    label: "USB Deleted",     color: "text-rose-400",    bg: "bg-rose-500/10",    glow: "shadow-rose-500/20" },
+  created:    { icon: FilePlus,  label: "Created",    color: "text-emerald-400", bg: "bg-emerald-500/10", glow: "shadow-emerald-500/20" },
+  modified:   { icon: PenLine,   label: "Modified",   color: "text-blue-400",    bg: "bg-blue-500/10",    glow: "shadow-blue-500/20" },
+  deleted:    { icon: Trash2,    label: "Deleted",     color: "text-red-400",     bg: "bg-red-500/10",     glow: "shadow-red-500/20" },
+  renamed:    { icon: FileText,  label: "Renamed",    color: "text-amber-400",   bg: "bg-amber-500/10",   glow: "shadow-amber-500/20" },
+  opened:     { icon: Eye,       label: "Opened",     color: "text-violet-400",  bg: "bg-violet-500/10",  glow: "shadow-violet-500/20" },
+  uploaded:   { icon: Upload,    label: "Uploaded",   color: "text-cyan-400",    bg: "bg-cyan-500/10",    glow: "shadow-cyan-500/20" },
+  downloaded: { icon: Download,  label: "Downloaded", color: "text-pink-400",    bg: "bg-pink-500/10",    glow: "shadow-pink-500/20" },
 };
 
 const CHART_COLORS = [
   "hsl(var(--success))", "hsl(var(--primary))", "hsl(var(--destructive))",
-  "hsl(38, 92%, 50%)", "hsl(var(--chart-4))", "hsl(var(--chart-2))", "hsl(280, 65%, 60%)",
-  "hsl(25, 95%, 53%)", "hsl(48, 96%, 53%)", "hsl(350, 89%, 60%)"
+  "hsl(38, 92%, 50%)", "hsl(var(--chart-4))", "hsl(var(--chart-2))", "hsl(280, 65%, 60%)"
 ];
 
-const allActions = ["created", "modified", "deleted", "renamed", "opened", "uploaded", "downloaded", "usb_copy_to", "usb_copy_from", "usb_deleted"];
+const allActions = ["created", "modified", "deleted", "renamed", "opened", "uploaded", "downloaded"];
 const fileTypeOptions = ["PDF", "DOCX", "XLSX", "JPG", "PNG", "TXT", "CSV", "ZIP", "EXE", "PY", "JS", "Other"];
 const PAGE_SIZE = 25;
-// Paths always filtered (even for "opened" events)
-const ALWAYS_NOISY_PATHS = [
-  "\\appdata\\",
-  "/library/",
-  "/caches/",
-];
-
-// Paths only filtered for non-opened events
-const NOISY_PATH_FRAGMENTS = [
-  "\\local storage\\",
-  "\\session storage\\",
-  "\\leveldb\\",
-  "\\code cache\\",
-  "\\service worker\\",
-  "\\cache\\",
-  "\\extensions\\",
-  "/application support/google/chrome/",
-  "/application support/firefox/",
-  "/application support/microsoft edge/",
-  "/tmp/",
-];
-
-// Extensions to always filter out (even for "opened" events)
-const NOISY_EXTENSIONS = [".tmp", ".log", ".etl", ".part", ".lnk", ".swp"];
-const NOISY_BASENAMES = ["desktop.ini", "thumbs.db", ".ds_store"];
 
 function getFileIcon(ext: string) {
   const e = ext.toLowerCase();
@@ -101,25 +74,6 @@ function getFileExtension(path: string) {
 function getFileName(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
 }
-
-function isNoisyFile(path: string, action?: string) {
-  const normalizedPath = path.toLowerCase();
-  const baseName = normalizedPath.split(/[\\/]/).pop() ?? "";
-
-  // Always filter noisy extensions & basenames (even for "opened")
-  if (NOISY_EXTENSIONS.some((ext) => baseName.endsWith(ext))) return true;
-  if (NOISY_BASENAMES.includes(baseName)) return true;
-  if (baseName.startsWith("~$")) return true;
-
-  // Always filter AppData and similar system paths
-  if (ALWAYS_NOISY_PATHS.some((fragment) => normalizedPath.includes(fragment))) return true;
-
-  // For "opened" events, don't filter remaining path fragments
-  if (action === "opened") return false;
-
-  return NOISY_PATH_FRAGMENTS.some((fragment) => normalizedPath.includes(fragment));
-}
-
 function formatSize(bytes: unknown): string {
   const n = Number(bytes);
   if (!n || isNaN(n)) return "—";
@@ -132,57 +86,18 @@ type ParsedEvent = {
   id: string; ts: number; device_id: string; username: string | null;
   filePath: string; action: string; fileName: string; ext: string;
   size: unknown; status: string; message: string; data: Record<string, unknown>;
-  browserName: string | null;
-  openedBy: string | null;
-  kind: "file" | "folder";
-  destinationUrl: string | null;
 };
 
-function inferKind(data: Record<string, unknown>, fileName: string, ext: string): "file" | "folder" {
-  const explicit = (data.kind as string) ?? "";
-  if (explicit === "directory" || explicit === "folder") return "folder";
-  if (explicit === "file") return "file";
-  // No extension + no dot in name → likely a folder
-  if (!ext && !fileName.includes(".")) return "folder";
-  return "file";
-}
-
-function parseEvent(e: any): ParsedEvent {
+function parseEvent(e: Tables<"events">): ParsedEvent {
   const data = (e.data as Record<string, unknown>) ?? {};
   const filePath = (data.file_path as string) ?? (data.path as string) ?? "";
-  const action = normalizeFileEventAction((data.action as string) ?? "modified");
+  const action = ((data.action as string) ?? "modified").toLowerCase();
   const fileName = (data.file_name as string) ?? getFileName(filePath);
   const ext = getFileExtension(fileName || filePath);
   const size = data.file_size ?? data.size;
   const status = ((data.status as string) ?? "success").toLowerCase();
   const message = (data.message as string) ?? `${action} ${fileName}`;
-  const browserName = (data.browser_name as string) ?? null;
-  const openedBy = (data.opened_by as string) ?? browserName ?? null;
-  const kind = inferKind(data, fileName, ext);
-  const destinationUrl = (data.destination_url as string) ?? null;
-  return { ...e, filePath, action, fileName, ext, size, status, message, data, browserName, openedBy, kind, destinationUrl };
-}
-
-const APP_DISPLAY_NAMES: Record<string, string> = {
-  chrome: "Chrome", firefox: "Firefox", msedge: "Edge", edge: "Edge",
-  brave: "Brave", opera: "Opera", vivaldi: "Vivaldi", safari: "Safari",
-  arc: "Arc", librewolf: "LibreWolf", waterfox: "Waterfox",
-  excel: "Excel", winword: "Word", powerpnt: "PowerPoint",
-  acrord32: "Acrobat", acrobat: "Acrobat", notepad: "Notepad",
-  "notepad++": "Notepad++", code: "VS Code", wordpad: "WordPad",
-  mspaint: "Paint", photos: "Photos", vlc: "VLC", wmplayer: "WMP",
-  preview: "Preview", textedit: "TextEdit", pages: "Pages",
-  numbers: "Numbers", keynote: "Keynote", skim: "Skim",
-  "quicktime player": "QuickTime", finder: "Finder",
-  "microsoft word": "Word", "microsoft excel": "Excel",
-  "microsoft powerpoint": "PowerPoint", "adobe acrobat": "Acrobat",
-  "acrobat reader": "Acrobat", "google chrome": "Chrome",
-  "brave browser": "Brave", "microsoft edge": "Edge",
-};
-
-function getAppDisplayName(raw: string | null): string | null {
-  if (!raw) return null;
-  return APP_DISPLAY_NAMES[raw.toLowerCase()] ?? raw.charAt(0).toUpperCase() + raw.slice(1);
+  return { ...e, filePath, action, fileName, ext, size, status, message, data };
 }
 
 const chartConfigs = {
@@ -300,14 +215,17 @@ function LiveEventRow({ event, isNew }: { event: ParsedEvent; isNew: boolean }) 
 }
 
 const StorageActivityPage = () => {
-  const { data: recentEvents, isLoading: isRecentLoading, refetch: refetchRecent } = useEvents("file", 1000);
+  const { data: events, isLoading, refetch } = useEvents("file", 1000);
+  const { data: devices } = useDevices();
+  const { roles } = useAuth();
+  const isAdmin = roles.includes("admin");
 
-  const [liveEvents, setLiveEvents] = useState<any[]>([]);
+  const [liveEvents, setLiveEvents] = useState<Tables<"events">[]>([]);
   useEffect(() => {
     const channel = supabase
       .channel("file-events-realtime")
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "events", filter: "type=eq.file" }, (payload) => {
-        setLiveEvents(prev => [payload.new, ...prev].slice(0, 50));
+        setLiveEvents(prev => [payload.new as Tables<"events">, ...prev].slice(0, 50));
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
@@ -318,7 +236,6 @@ const StorageActivityPage = () => {
   const [deviceFilter, setDeviceFilter] = useState<string[]>([]);
   const [userFilter, setUserFilter] = useState<string[]>([]);
   const [fileTypeFilter, setFileTypeFilter] = useState<string[]>([]);
-  const [appFilter, setAppFilter] = useState<string[]>([]);
   const [dateFrom, setDateFrom] = useState<Date | undefined>();
   const [dateTo, setDateTo] = useState<Date | undefined>();
   const [sortField, setSortField] = useState<"ts" | "action" | "filename">("ts");
@@ -327,55 +244,16 @@ const StorageActivityPage = () => {
   const [selectedEvent, setSelectedEvent] = useState<ParsedEvent | null>(null);
   const [activeTab, setActiveTab] = useState("overview");
 
-  const {
-    data: pagedResult,
-    isLoading: isTableLoading,
-    isFetching: isTableFetching,
-    refetch: refetchTable,
-  } = useFileEventsPage({
-    page,
-    pageSize: PAGE_SIZE,
-    search,
-    actionFilter,
-    deviceFilter,
-    userFilter,
-    dateFrom,
-    dateTo,
-  });
-
-  const handleRefresh = () => {
-    void refetchRecent();
-    void refetchTable();
-  };
-
   const allEvents = useMemo(() => {
-    const fetched = recentEvents ?? [];
+    const fetched = events ?? [];
     const existingIds = new Set(fetched.map(e => e.id));
     const newLive = liveEvents.filter(e => !existingIds.has(e.id));
     return [...newLive, ...fetched];
-  }, [recentEvents, liveEvents]);
+  }, [events, liveEvents]);
 
-  const parsed = useMemo(
-    () => allEvents.map(parseEvent).filter((event) => !isNoisyFile(event.filePath, event.action)),
-    [allEvents]
-  );
-  const pagedEvents = useMemo(
-    () => (pagedResult?.data ?? []).map(parseEvent).filter((event) => !isNoisyFile(event.filePath, event.action)),
-    [pagedResult]
-  );
-  const uniqueDevices = useMemo(
-    () => Array.from(new Set([...parsed, ...pagedEvents].map((event) => event.device_id))).sort(),
-    [parsed, pagedEvents]
-  );
-  const uniqueUsers = useMemo(
-    () => Array.from(new Set([...parsed, ...pagedEvents].flatMap((event) => event.username ? [event.username] : []))).sort(),
-    [parsed, pagedEvents]
-  );
-
-  const uniqueApps = useMemo(
-    () => Array.from(new Set([...parsed, ...pagedEvents].flatMap(e => e.openedBy ? [getAppDisplayName(e.openedBy)!] : []))).sort(),
-    [parsed, pagedEvents]
-  );
+  const parsed = useMemo(() => allEvents.map(parseEvent), [allEvents]);
+  const uniqueDevices = useMemo(() => Array.from(new Set(parsed.map(e => e.device_id))), [parsed]);
+  const uniqueUsers = useMemo(() => Array.from(new Set(parsed.filter(e => e.username).map(e => e.username!))), [parsed]);
 
   const filtered = useMemo(() => {
     let list = [...parsed];
@@ -386,10 +264,6 @@ const StorageActivityPage = () => {
     if (actionFilter.length) list = list.filter(e => actionFilter.includes(e.action));
     if (deviceFilter.length) list = list.filter(e => deviceFilter.includes(e.device_id));
     if (userFilter.length) list = list.filter(e => userFilter.includes(e.username ?? ""));
-    if (appFilter.length) list = list.filter(e => {
-      const display = getAppDisplayName(e.openedBy);
-      return display ? appFilter.includes(display) : false;
-    });
     if (fileTypeFilter.length) {
       list = list.filter(e => {
         const ext = e.ext.toUpperCase();
@@ -410,7 +284,7 @@ const StorageActivityPage = () => {
       return sortAsc ? cmp : -cmp;
     });
     return list;
-  }, [parsed, search, actionFilter, deviceFilter, userFilter, appFilter, fileTypeFilter, dateFrom, dateTo, sortField, sortAsc]);
+  }, [parsed, search, actionFilter, deviceFilter, userFilter, fileTypeFilter, dateFrom, dateTo, sortField, sortAsc]);
 
   // Stats
   const stats = useMemo(() => {
@@ -472,45 +346,17 @@ const StorageActivityPage = () => {
     return grouped;
   }, [filtered]);
 
-  const fullLogRows = useMemo(() => {
-    let list = [...pagedEvents];
-    if (appFilter.length) {
-      list = list.filter(e => {
-        const display = getAppDisplayName(e.openedBy);
-        return display ? appFilter.includes(display) : false;
-      });
-    }
-    if (fileTypeFilter.length) {
-      list = list.filter((event) => {
-        const ext = event.ext.toUpperCase();
-        if (fileTypeFilter.includes("Other")) {
-          return fileTypeFilter.includes(ext) || !fileTypeOptions.slice(0, -1).includes(ext);
-        }
-        return fileTypeFilter.includes(ext);
-      });
-    }
-    list.sort((a, b) => {
-      let cmp = 0;
-      if (sortField === "ts") cmp = a.ts - b.ts;
-      else if (sortField === "action") cmp = a.action.localeCompare(b.action);
-      else cmp = a.fileName.localeCompare(b.fileName);
-      return sortAsc ? cmp : -cmp;
-    });
-    return list;
-  }, [pagedEvents, appFilter, fileTypeFilter, sortField, sortAsc]);
-  const totalPages = Math.max(1, Math.ceil((pagedResult?.count ?? 0) / PAGE_SIZE));
-  const hasActiveFilters = search || actionFilter.length || deviceFilter.length || userFilter.length || appFilter.length || fileTypeFilter.length || dateFrom || dateTo;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const paged = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const hasActiveFilters = search || actionFilter.length || deviceFilter.length || userFilter.length || fileTypeFilter.length || dateFrom || dateTo;
   const [liveSearch, setLiveSearch] = useState("");
   const [liveActionFilter, setLiveActionFilter] = useState<string[]>([]);
   const [liveDeviceFilter, setLiveDeviceFilter] = useState<string[]>([]);
   const liveFeed = useMemo(() => {
-    const now = Date.now();
-    const oneDayAgo = now - 24 * 60 * 60 * 1000;
-    // Show all events from the last 24 hours (persisted in DB, survives page reloads)
-    let feed = parsed.filter(e => e.ts * 1000 >= oneDayAgo);
+    let feed = parsed.slice(0, 50);
     if (liveSearch) {
       const q = liveSearch.toLowerCase();
-      feed = feed.filter(e => e.fileName.toLowerCase().includes(q) || e.filePath.toLowerCase().includes(q) || (e.username ?? "").toLowerCase().includes(q));
+      feed = feed.filter(e => e.fileName.toLowerCase().includes(q));
     }
     if (liveActionFilter.length) {
       feed = feed.filter(e => liveActionFilter.includes(e.action));
@@ -518,7 +364,7 @@ const StorageActivityPage = () => {
     if (liveDeviceFilter.length) {
       feed = feed.filter(e => liveDeviceFilter.includes(e.device_id));
     }
-    return feed;
+    return feed.slice(0, 25);
   }, [parsed, liveSearch, liveActionFilter, liveDeviceFilter]);
 
   function toggleSort(field: typeof sortField) {
@@ -526,17 +372,13 @@ const StorageActivityPage = () => {
     else { setSortField(field); setSortAsc(false); }
   }
   function clearFilters() {
-    setSearch(""); setActionFilter([]); setDeviceFilter([]); setUserFilter([]); setAppFilter([]); setFileTypeFilter([]);
+    setSearch(""); setActionFilter([]); setDeviceFilter([]); setUserFilter([]); setFileTypeFilter([]);
     setDateFrom(undefined); setDateTo(undefined); setPage(0);
   }
   function toggleFilter(arr: string[], val: string, setter: (v: string[]) => void) {
     setter(arr.includes(val) ? arr.filter(v => v !== val) : [...arr, val]);
     setPage(0);
   }
-
-  useEffect(() => {
-    setPage((currentPage) => Math.min(currentPage, Math.max(0, totalPages - 1)));
-  }, [totalPages]);
 
   return (
     <AppLayout title="File Activity" subtitle="Monitor every file operation across your organization">
@@ -551,7 +393,7 @@ const StorageActivityPage = () => {
                 <TabsTrigger value="table" className="gap-1.5 text-xs"><FileText className="h-3.5 w-3.5" />Full Log</TabsTrigger>
               </TabsList>
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" className="gap-1.5 text-xs h-8" onClick={handleRefresh}>
+                <Button variant="outline" size="sm" className="gap-1.5 text-xs h-8" onClick={() => refetch()}>
                   <RefreshCw className="h-3 w-3" /> Refresh
                 </Button>
                 <Button variant="outline" size="sm" className="gap-1.5 text-xs h-8" onClick={() => exportCSV(filtered)}>
@@ -804,7 +646,7 @@ const StorageActivityPage = () => {
               </div>
 
               <div className="rounded-xl border border-border/50 bg-card/80 backdrop-blur-sm overflow-hidden">
-                {isRecentLoading ? (
+                {isLoading ? (
                   <div className="flex justify-center py-16"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
                 ) : liveFeed.length === 0 ? (
                   <div className="py-16 text-center">
@@ -886,16 +728,6 @@ const StorageActivityPage = () => {
                       ))}
                     </div>
                   )}
-                  {uniqueApps.length > 0 && (
-                    <div className="flex gap-1.5 flex-wrap items-center">
-                      <AppWindow className="h-3.5 w-3.5 text-muted-foreground mr-0.5" />
-                      {uniqueApps.slice(0, 8).map(app => (
-                        <button key={app} onClick={() => toggleFilter(appFilter, app, setAppFilter)}
-                          className={cn("rounded-full px-2.5 py-1 text-[11px] font-medium transition-all", appFilter.includes(app) ? "bg-violet-500/15 text-violet-400 ring-1 ring-violet-400/30" : "bg-muted/50 text-muted-foreground hover:bg-muted")}
-                        >{app}</button>
-                      ))}
-                    </div>
-                  )}
                   <div className="flex gap-1.5 flex-wrap items-center">
                     <File className="h-3.5 w-3.5 text-muted-foreground mr-0.5" />
                     {fileTypeOptions.map(ft => (
@@ -908,20 +740,12 @@ const StorageActivityPage = () => {
               </div>
 
               <div className="flex items-center justify-between">
-                <p className="text-xs text-muted-foreground">
-                  {(pagedResult?.count ?? 0)} matching event{(pagedResult?.count ?? 0) !== 1 ? "s" : ""}
-                  {fileTypeFilter.length > 0 ? ` · ${fullLogRows.length} shown on this page after type filter` : ""}
-                </p>
-                {isTableFetching && !isTableLoading && (
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Updating…
-                  </div>
-                )}
+                <p className="text-xs text-muted-foreground">{filtered.length} event{filtered.length !== 1 ? "s" : ""} found</p>
               </div>
 
-              {isTableLoading ? (
+              {isLoading ? (
                 <div className="flex justify-center p-16"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
-              ) : fullLogRows.length === 0 ? (
+              ) : filtered.length === 0 ? (
                 <div className="rounded-xl border border-border/50 bg-card/80 p-16 text-center">
                   <HardDrive className="h-10 w-10 text-muted-foreground/20 mx-auto mb-3" />
                   <p className="text-sm font-medium text-muted-foreground">No file activity matches your filters</p>
@@ -937,15 +761,13 @@ const StorageActivityPage = () => {
                         <TableHead className="cursor-pointer" onClick={() => toggleSort("filename")}><span className="flex items-center gap-1">File <ArrowUpDown className="h-3 w-3" /></span></TableHead>
                         <TableHead>Path</TableHead>
                         <TableHead className="w-[50px]">Type</TableHead>
-                        <TableHead className="w-[55px]">Kind</TableHead>
                         <TableHead className="cursor-pointer w-[90px]" onClick={() => toggleSort("action")}><span className="flex items-center gap-1">Action <ArrowUpDown className="h-3 w-3" /></span></TableHead>
-                        <TableHead className="w-[80px]">App</TableHead>
                         <TableHead className="w-[55px]">Size</TableHead>
                         <TableHead className="cursor-pointer w-[130px]" onClick={() => toggleSort("ts")}><span className="flex items-center gap-1">Time <ArrowUpDown className="h-3 w-3" /></span></TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {fullLogRows.map(event => {
+                      {paged.map(event => {
                         const config = actionConfig[event.action] ?? actionConfig.modified;
                         const Icon = config.icon;
                         const FileTypeIcon = getFileIcon(event.ext);
@@ -962,31 +784,10 @@ const StorageActivityPage = () => {
                             <TableCell className="text-[11px] font-mono text-muted-foreground truncate max-w-[180px]" title={event.filePath}>{event.filePath || "—"}</TableCell>
                             <TableCell>{event.ext && <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4">{event.ext}</Badge>}</TableCell>
                             <TableCell>
-                              <span className={cn("inline-flex items-center gap-1 text-[10px] font-medium", event.kind === "folder" ? "text-amber-500" : "text-muted-foreground")}>
-                                {event.kind === "folder" ? <Folder className="h-3 w-3" /> : <File className="h-3 w-3" />}
-                                {event.kind === "folder" ? "Folder" : "File"}
-                              </span>
-                            </TableCell>
-                            <TableCell>
                               <div className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium", config.bg, config.color)}>
                                 <Icon className="h-2.5 w-2.5" />
                                 {config.label}
                               </div>
-                            </TableCell>
-                            <TableCell>
-                              {event.destinationUrl ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground max-w-[180px] truncate" title={event.destinationUrl}>
-                                  <ExternalLink className="h-3 w-3 shrink-0" />
-                                  {(() => { try { return new URL(event.destinationUrl).hostname; } catch { return event.destinationUrl; } })()}
-                                </span>
-                              ) : getAppDisplayName(event.openedBy) ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                                  <AppWindow className="h-3 w-3 shrink-0" />
-                                  {getAppDisplayName(event.openedBy)}
-                                </span>
-                              ) : (
-                                <span className="text-[11px] text-muted-foreground">—</span>
-                              )}
                             </TableCell>
                             <TableCell className="text-[11px] text-muted-foreground">{formatSize(event.size)}</TableCell>
                             <TableCell className="text-[11px] text-muted-foreground">{format(new Date(event.ts * 1000), "MMM d, HH:mm")}</TableCell>
@@ -1047,7 +848,7 @@ const StorageActivityPage = () => {
                     <Icon className={cn("h-5 w-5", config.color)} />
                   </div>
                   <div>
-                    <p className="text-sm font-semibold">{config.label}{getAppDisplayName(selectedEvent.openedBy) ? ` via ${getAppDisplayName(selectedEvent.openedBy)}` : ""}</p>
+                    <p className="text-sm font-semibold">{config.label}</p>
                     <p className="text-xs text-muted-foreground">{format(new Date(selectedEvent.ts * 1000), "EEEE, MMMM d yyyy · HH:mm:ss")}</p>
                   </div>
                   <div className={cn("ml-auto flex items-center gap-1 text-xs font-medium", selectedEvent.status === "failed" ? "text-red-400" : "text-emerald-400")}>

@@ -1,15 +1,12 @@
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useAuth } from "@/hooks/useAuth";
-import { normalizeUsbTransferAction, useUsbTransfersPage } from "@/hooks/useSupabaseData";
 import { supabase } from "@/integrations/supabase/client";
-import { logAuditAction } from "@/lib/audit-log";
 import {
   Usb, Plug, Unplug, Search, ChevronLeft, ChevronRight, X, Clock,
   Monitor, User, BarChart3, Activity, FileDown, Zap, Users, Laptop,
   Shield, ShieldOff, ShieldCheck, Plus, Trash2, ArrowUpDown,
   TrendingUp, TrendingDown, Filter, RefreshCw, ArrowRight, Loader2,
-  Keyboard, Mouse, Smartphone, Speaker, Camera, Printer, Wifi, HardDrive, CircuitBoard,
-  Upload, Download, File, FileText
+  Keyboard, Mouse, Smartphone, Speaker, Camera, Printer, Wifi, HardDrive, CircuitBoard
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -38,6 +35,7 @@ import {
 } from "recharts";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
+import type { Tables } from "@/integrations/supabase/types";
 
 // ─── Config ───
 const actionConfig: Record<string, { icon: typeof Plug; label: string; color: string; bg: string }> = {
@@ -51,7 +49,7 @@ const CHART_COLORS = [
   "hsl(38, 92%, 50%)", "hsl(var(--chart-4))", "hsl(var(--chart-2))", "hsl(280, 65%, 60%)"
 ];
 
-function getDeviceTypeIcon(type: string) {
+function getDeviceTypeIcon(type: string | null | undefined) {
   const t = (type ?? "").toLowerCase();
   if (t === "storage") return HardDrive;
   if (t === "keyboard") return Keyboard;
@@ -100,9 +98,7 @@ function useBlockedDevices() {
   });
 }
 
-// useUsbFileTransfers removed — replaced by server-side useUsbTransfersPage
-
-function exportCSV(data: any[]) {
+function exportCSV(data: Tables<"usb_events">[]) {
   const headers = ["User", "Device", "USB Device", "Type", "VID", "PID", "Serial", "Action", "Timestamp"];
   const rows = data.map(e => [
     e.username ?? "", e.device_id, e.usb_device_name ?? "", e.usb_device_type ?? "",
@@ -162,7 +158,7 @@ function RichStatCard({ title, value, subtitle, icon: Icon, trend, color }: {
 }
 
 // ─── Live Event Row ───
-function LiveEventRow({ event, isNew }: { event: any; isNew: boolean }) {
+function LiveEventRow({ event, isNew }: { event: Tables<"usb_events">; isNew: boolean }) {
   const config = actionConfig[event.action] ?? actionConfig.connected;
   const Icon = config.icon;
   const TypeIcon = getDeviceTypeIcon(event.usb_device_type);
@@ -207,193 +203,18 @@ function LiveEventRow({ event, isNew }: { event: any; isNew: boolean }) {
   );
 }
 
-// ─── USB File Transfers Section ───
-const TRANSFER_PAGE_SIZE = 20;
-const transferActionConfig: Record<string, { icon: typeof Upload; label: string; color: string; bg: string }> = {
-  usb_copy_to:   { icon: Upload,   label: "Copied To USB",   color: "text-orange-400",  bg: "bg-orange-500/10" },
-  usb_copy_from: { icon: Download, label: "Copied From USB", color: "text-yellow-400",  bg: "bg-yellow-500/10" },
-  usb_deleted:   { icon: Trash2,   label: "Deleted on USB",  color: "text-red-400",     bg: "bg-red-500/10" },
-};
-
-function formatTransferSize(bytes: unknown): string {
-  const n = Number(bytes);
-  if (!n || isNaN(n)) return "—";
-  if (n < 1024) return `${n} B`;
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1048576).toFixed(1)} MB`;
-}
-
-function UsbFileTransfersSection() {
-  const [search, setSearch] = useState("");
-  const [dirFilter, setDirFilter] = useState<"all" | "usb_copy_to" | "usb_copy_from" | "usb_deleted">("all");
-  const [tPage, setTPage] = useState(0);
-
-  const { data: result, isLoading, isFetching } = useUsbTransfersPage({
-    page: tPage,
-    pageSize: TRANSFER_PAGE_SIZE,
-    search,
-    dirFilter,
-  });
-
-  const transfers = result?.data ?? [];
-  const totalCount = result?.count ?? 0;
-  const totalPages = Math.max(1, Math.ceil(totalCount / TRANSFER_PAGE_SIZE));
-
-  const parsed = useMemo(() => {
-    return transfers.map((e: any) => {
-      const data = (e.data as Record<string, unknown>) ?? {};
-      const filePath = (data.file_path as string) ?? (data.path as string) ?? "";
-      const action = normalizeUsbTransferAction(data.action) ?? String(data.action ?? "").toLowerCase();
-      const fileName = (data.file_name as string) ?? filePath.split(/[\\/]/).pop() ?? filePath;
-      const size = data.file_size ?? data.size;
-      const usbDeviceName = (data.usb_device_name as string) ?? "Unknown USB";
-      const message = (data.message as string) ?? "";
-      return { ...e, filePath, action, fileName, size, usbDeviceName, message };
-    });
-  }, [transfers]);
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-4">
-      {/* Summary cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-        <RichStatCard title="Total Transfers" value={totalCount} icon={File} color="hsl(var(--primary))" />
-        <RichStatCard title="Showing" value={parsed.length} icon={FileText} color="hsl(var(--chart-4))" subtitle={`page ${tPage + 1} of ${totalPages}`} />
-        <RichStatCard title="Activity" value={dirFilter === "all" ? "All" : dirFilter === "usb_copy_to" ? "To USB" : dirFilter === "usb_copy_from" ? "From USB" : "Deleted"} icon={ArrowUpDown} color="hsl(var(--chart-3))" />
-      </div>
-
-      {/* Filters */}
-      <div className="flex items-center gap-3 flex-wrap">
-        <div className="relative flex-1 min-w-[200px] max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            placeholder="Search files, USB devices, users…"
-            value={search}
-            onChange={e => { setSearch(e.target.value); setTPage(0); }}
-            className="pl-9 h-8 text-xs bg-card/80"
-          />
-        </div>
-        <div className="flex gap-1">
-          {(["all", "usb_copy_to", "usb_copy_from", "usb_deleted"] as const).map(v => (
-            <button
-              key={v}
-              onClick={() => { setDirFilter(v); setTPage(0); }}
-              className={cn(
-                "rounded-full px-3 py-1 text-[11px] font-medium transition-all",
-                dirFilter === v ? "bg-primary/15 text-primary ring-1 ring-primary/30" : "bg-muted/50 text-muted-foreground hover:bg-muted"
-              )}
-            >
-              {v === "all" ? "All" : v === "usb_copy_to" ? "To USB" : v === "usb_copy_from" ? "From USB" : "Deleted"}
-            </button>
-          ))}
-        </div>
-        {isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
-      </div>
-
-      {/* Table */}
-      <div className="rounded-xl border border-border/50 bg-card/80 backdrop-blur-sm overflow-hidden">
-        {parsed.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
-            <File className="h-10 w-10 mb-3 opacity-30" />
-            <p className="text-sm font-medium">No USB file activity found</p>
-            <p className="text-xs mt-1">File copy and delete events involving USB drives will appear here</p>
-          </div>
-        ) : (
-          <>
-            <Table>
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className="text-xs">Action</TableHead>
-                  <TableHead className="text-xs">File Name</TableHead>
-                  <TableHead className="text-xs hidden md:table-cell">Path</TableHead>
-                  <TableHead className="text-xs">Size</TableHead>
-                  <TableHead className="text-xs">USB Device</TableHead>
-                  <TableHead className="text-xs hidden sm:table-cell">User</TableHead>
-                  <TableHead className="text-xs hidden sm:table-cell">Device</TableHead>
-                  <TableHead className="text-xs">Time</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {parsed.map((e: any) => {
-                  const cfg = transferActionConfig[e.action] ?? transferActionConfig.usb_copy_to;
-                  const Icon = cfg.icon;
-                  return (
-                    <TableRow key={e.id} className="group">
-                      <TableCell>
-                        <div className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium", cfg.bg, cfg.color)}>
-                          <Icon className="h-2.5 w-2.5" />
-                          {cfg.label}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-1.5">
-                          <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                          <span className="text-xs font-medium truncate max-w-[200px]">{e.fileName || "—"}</span>
-                        </div>
-                      </TableCell>
-                      <TableCell className="hidden md:table-cell">
-                        <span className="text-xs text-muted-foreground font-mono truncate max-w-[250px] block">{e.filePath || "—"}</span>
-                      </TableCell>
-                      <TableCell><span className="text-xs font-mono">{formatTransferSize(e.size)}</span></TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-1.5">
-                          <HardDrive className="h-3 w-3 text-muted-foreground" />
-                          <span className="text-xs truncate max-w-[120px]">{e.usbDeviceName}</span>
-                        </div>
-                      </TableCell>
-                      <TableCell className="hidden sm:table-cell"><span className="text-xs">{e.username ?? "—"}</span></TableCell>
-                      <TableCell className="hidden sm:table-cell">
-                        <span className="text-xs font-mono text-muted-foreground">
-                          {(e.device_id ?? "").length > 12 ? e.device_id.slice(0, 12) + "…" : e.device_id}
-                        </span>
-                      </TableCell>
-                      <TableCell><span className="text-[11px] text-muted-foreground">{format(new Date(e.ts * 1000), "MMM d HH:mm")}</span></TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-            {totalPages > 1 && (
-              <div className="flex items-center justify-between px-4 py-3 border-t border-border/30">
-                <span className="text-xs text-muted-foreground">{totalCount} transfers · Page {tPage + 1}/{totalPages}</span>
-                <div className="flex gap-1">
-                  <Button variant="ghost" size="sm" className="h-7 w-7 p-0" disabled={tPage === 0} onClick={() => setTPage(p => p - 1)}>
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button variant="ghost" size="sm" className="h-7 w-7 p-0" disabled={tPage >= totalPages - 1} onClick={() => setTPage(p => p + 1)}>
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-
-
 const UsbActivityPage = () => {
   const { data: usbEvents, isLoading, refetch } = useUsbEvents();
   const { data: blockedDevices, refetch: refetchBlocked } = useBlockedDevices();
   const { roles, profile, user } = useAuth();
   const isAdmin = roles.includes("admin");
 
-  const [liveEvents, setLiveEvents] = useState<any[]>([]);
+  const [liveEvents, setLiveEvents] = useState<Tables<"usb_events">[]>([]);
   useEffect(() => {
     const channel = supabase
       .channel("usb-events-realtime")
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "usb_events" }, (payload) => {
-        setLiveEvents(prev => [payload.new, ...prev].slice(0, 50));
+        setLiveEvents(prev => [payload.new as Tables<"usb_events">, ...prev].slice(0, 50));
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
@@ -409,11 +230,10 @@ const UsbActivityPage = () => {
   const [sortField, setSortField] = useState<"ts" | "action" | "device">("ts");
   const [sortAsc, setSortAsc] = useState(false);
   const [page, setPage] = useState(0);
-  const [selectedEvent, setSelectedEvent] = useState<any | null>(null);
+  const [selectedEvent, setSelectedEvent] = useState<Tables<"usb_events"> | null>(null);
   const [activeTab, setActiveTab] = useState("overview");
   const [blockDialogOpen, setBlockDialogOpen] = useState(false);
-  const [blockForm, setBlockForm] = useState({ vendor_id: "", product_id: "", serial_number: "", usb_device_name: "", reason: "", target_device_ids: [] as string[] });
-  const [blockScope, setBlockScope] = useState<"all" | "specific">("all");
+  const [blockForm, setBlockForm] = useState({ vendor_id: "", product_id: "", serial_number: "", usb_device_name: "", reason: "" });
 
   const allEvents = useMemo(() => {
     const fetched = usbEvents ?? [];
@@ -424,32 +244,6 @@ const UsbActivityPage = () => {
 
   const uniqueDevices = useMemo(() => Array.from(new Set(allEvents.map(e => e.device_id))), [allEvents]);
   const uniqueUsers = useMemo(() => Array.from(new Set(allEvents.filter(e => e.username).map(e => e.username!))), [allEvents]);
-
-  // Known USB devices for the block dialog picker
-  const knownUsbDevices = useMemo(() => {
-    if (!allEvents) return [];
-    const map = new Map<string, { usb_device_name: string; vendor_id: string | null; product_id: string | null; serial_number: string | null; usb_device_type: string | null; count: number; lastSeen: number }>();
-    allEvents.forEach(e => {
-      const key = `${e.vendor_id ?? ""}|${e.product_id ?? ""}|${e.serial_number ?? ""}|${e.usb_device_name ?? ""}`;
-      if (key === "|||") return;
-      const existing = map.get(key);
-      if (existing) {
-        existing.count++;
-        if (e.ts > existing.lastSeen) existing.lastSeen = e.ts;
-      } else {
-        map.set(key, {
-          usb_device_name: e.usb_device_name ?? "Unknown USB Device",
-          vendor_id: e.vendor_id,
-          product_id: e.product_id,
-          serial_number: e.serial_number,
-          usb_device_type: e.usb_device_type,
-          count: 1,
-          lastSeen: e.ts,
-        });
-      }
-    });
-    return Array.from(map.values()).sort((a, b) => b.lastSeen - a.lastSeen);
-  }, [allEvents]);
 
   const filtered = useMemo(() => {
     let list = [...allEvents];
@@ -526,7 +320,7 @@ const UsbActivityPage = () => {
   }, [filtered]);
 
   const recentActivity = useMemo(() => {
-    const grouped: { day: string; items: any[] }[] = [];
+    const grouped: { day: string; items: Tables<"usb_events">[] }[] = [];
     for (const entry of filtered.slice(0, 100)) {
       const day = dayLabel(entry.ts);
       const last = grouped[grouped.length - 1];
@@ -572,7 +366,6 @@ const UsbActivityPage = () => {
 
   async function handleBlockDevice() {
     if (!profile?.company_id) return;
-    const targetIds = blockScope === "specific" ? blockForm.target_device_ids : [];
     const { error } = await supabase.from("usb_blocked_devices").insert({
       company_id: profile.company_id,
       vendor_id: blockForm.vendor_id || null,
@@ -582,16 +375,11 @@ const UsbActivityPage = () => {
       reason: blockForm.reason || null,
       blocked_by: user?.id ?? null,
       status: "blocked",
-      target_device_ids: targetIds,
-    } as any);
-    if (error) { toast.error("Failed to block device"); return; }
-    toast.success(targetIds.length > 0 ? `Device blocked on ${targetIds.length} computer(s)` : "Device blocked company-wide");
-    logAuditAction("block_usb_device", "usb_blocked_devices", blockForm.usb_device_name || blockForm.vendor_id || "unknown", {
-      vendor_id: blockForm.vendor_id, product_id: blockForm.product_id, reason: blockForm.reason, scope: targetIds.length > 0 ? "specific" : "company-wide"
     });
+    if (error) { toast.error("Failed to block device"); return; }
+    toast.success("Device blocked successfully");
     setBlockDialogOpen(false);
-    setBlockForm({ vendor_id: "", product_id: "", serial_number: "", usb_device_name: "", reason: "", target_device_ids: [] });
-    setBlockScope("all");
+    setBlockForm({ vendor_id: "", product_id: "", serial_number: "", usb_device_name: "", reason: "" });
     refetchBlocked();
   }
 
@@ -599,7 +387,6 @@ const UsbActivityPage = () => {
     const { error } = await supabase.from("usb_blocked_devices").delete().eq("id", id);
     if (error) { toast.error("Failed to unblock device"); return; }
     toast.success("Device unblocked");
-    logAuditAction("unblock_usb_device", "usb_blocked_devices", id);
     refetchBlocked();
   }
 
@@ -611,7 +398,6 @@ const UsbActivityPage = () => {
             <div className="flex items-center justify-between flex-wrap gap-3">
               <TabsList className="bg-card/80 border border-border/50">
                 <TabsTrigger value="overview" className="gap-1.5 text-xs"><BarChart3 className="h-3.5 w-3.5" />Overview</TabsTrigger>
-                <TabsTrigger value="transfers" className="gap-1.5 text-xs"><File className="h-3.5 w-3.5" />File Transfers</TabsTrigger>
                 <TabsTrigger value="live" className="gap-1.5 text-xs"><Zap className="h-3.5 w-3.5" />Live Feed</TabsTrigger>
                 <TabsTrigger value="table" className="gap-1.5 text-xs"><Usb className="h-3.5 w-3.5" />Full Log</TabsTrigger>
                 {isAdmin && <TabsTrigger value="control" className="gap-1.5 text-xs"><Shield className="h-3.5 w-3.5" />USB Control</TabsTrigger>}
@@ -805,11 +591,6 @@ const UsbActivityPage = () => {
                   )}
                 </div>
               </div>
-            </TabsContent>
-
-            {/* ━━━ FILE TRANSFERS TAB ━━━ */}
-            <TabsContent value="transfers" className="space-y-5 mt-5">
-              <UsbFileTransfersSection />
             </TabsContent>
 
             {/* ━━━ LIVE FEED TAB ━━━ */}
@@ -1028,7 +809,7 @@ const UsbActivityPage = () => {
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-semibold text-foreground">Blocked USB Devices</h3>
-                    <p className="text-xs text-muted-foreground mt-0.5">Manage your organization's USB blocklist — block company-wide or on specific computers</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">Manage your organization's USB blocklist</p>
                   </div>
                   <Button size="sm" className="gap-1.5" onClick={() => setBlockDialogOpen(true)}>
                     <Plus className="h-3.5 w-3.5" /> Block Device
@@ -1043,7 +824,6 @@ const UsbActivityPage = () => {
                         <TableHead className="text-xs">VID</TableHead>
                         <TableHead className="text-xs">PID</TableHead>
                         <TableHead className="text-xs">Serial</TableHead>
-                        <TableHead className="text-xs">Scope</TableHead>
                         <TableHead className="text-xs">Reason</TableHead>
                         <TableHead className="text-xs">Status</TableHead>
                         <TableHead className="text-xs">Added</TableHead>
@@ -1052,45 +832,30 @@ const UsbActivityPage = () => {
                     </TableHeader>
                     <TableBody>
                       {(!blockedDevices || blockedDevices.length === 0) ? (
-                        <TableRow><TableCell colSpan={9} className="text-center py-12">
+                        <TableRow><TableCell colSpan={8} className="text-center py-12">
                           <ShieldCheck className="h-8 w-8 text-muted-foreground/20 mx-auto mb-2" />
                           <p className="text-sm text-muted-foreground">No blocked devices. All USB devices are allowed.</p>
                         </TableCell></TableRow>
-                      ) : blockedDevices.map(d => {
-                        const targets = (d as any).target_device_ids as string[] | null;
-                        const isCompanyWide = !targets || targets.length === 0;
-                        return (
-                          <TableRow key={d.id} className="hover:bg-accent/30">
-                            <TableCell className="text-xs font-medium">{d.usb_device_name ?? "Any"}</TableCell>
-                            <TableCell className="text-xs font-mono">{d.vendor_id ?? "—"}</TableCell>
-                            <TableCell className="text-xs font-mono">{d.product_id ?? "—"}</TableCell>
-                            <TableCell className="text-xs text-muted-foreground font-mono">{d.serial_number ?? "—"}</TableCell>
-                            <TableCell>
-                              {isCompanyWide ? (
-                                <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 bg-primary/5 text-primary border-primary/20">All Devices</Badge>
-                              ) : (
-                                <div className="flex items-center gap-1">
-                                  <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 bg-warning/5 text-warning border-warning/20">
-                                    <Laptop className="h-2.5 w-2.5 mr-0.5" />{targets!.length} device{targets!.length > 1 ? "s" : ""}
-                                  </Badge>
-                                </div>
-                              )}
-                            </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">{d.reason ?? "—"}</TableCell>
-                            <TableCell>
-                              <div className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-red-500/10 text-red-400">
-                                <ShieldOff className="h-2.5 w-2.5" />{d.status}
-                              </div>
-                            </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">{format(new Date(d.created_at), "MMM d, yyyy")}</TableCell>
-                            <TableCell>
-                              <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" onClick={() => handleUnblockDevice(d.id)}>
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
+                      ) : blockedDevices.map(d => (
+                        <TableRow key={d.id} className="hover:bg-accent/30">
+                          <TableCell className="text-xs font-medium">{d.usb_device_name ?? "Any"}</TableCell>
+                          <TableCell className="text-xs font-mono">{d.vendor_id ?? "—"}</TableCell>
+                          <TableCell className="text-xs font-mono">{d.product_id ?? "—"}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground font-mono">{d.serial_number ?? "—"}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{d.reason ?? "—"}</TableCell>
+                          <TableCell>
+                            <div className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-red-500/10 text-red-400">
+                              <ShieldOff className="h-2.5 w-2.5" />{d.status}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{format(new Date(d.created_at), "MMM d, yyyy")}</TableCell>
+                          <TableCell>
+                            <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" onClick={() => handleUnblockDevice(d.id)}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
                     </TableBody>
                   </Table>
                 </div>
@@ -1139,7 +904,7 @@ const UsbActivityPage = () => {
                     <p className="text-sm font-semibold">{config.label}</p>
                     <p className="text-xs text-muted-foreground">{format(new Date(selectedEvent.ts * 1000), "EEEE, MMMM d yyyy · HH:mm:ss")}</p>
                   </div>
-                  {selectedEvent.duration_seconds > 0 && (
+                  {(selectedEvent.duration_seconds ?? 0) > 0 && (
                     <Badge variant="outline" className="ml-auto text-xs">
                       <Clock className="h-3 w-3 mr-1" />{selectedEvent.duration_seconds}s
                     </Badge>
@@ -1167,9 +932,9 @@ const UsbActivityPage = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Block Dialog — Smart Device Picker */}
+      {/* Block Dialog */}
       <Dialog open={blockDialogOpen} onOpenChange={setBlockDialogOpen}>
-        <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
+        <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-destructive/10">
@@ -1177,161 +942,20 @@ const UsbActivityPage = () => {
               </div>
               Block USB Device
             </DialogTitle>
-            <DialogDescription>Select a known USB device or enter details manually</DialogDescription>
+            <DialogDescription>Add a USB device to the organization blocklist</DialogDescription>
           </DialogHeader>
-
-          {/* Known devices from USB event history */}
-          {(() => {
-            const isAlreadyBlocked = (d: typeof knownUsbDevices[0]) => {
-              return (blockedDevices ?? []).some(b =>
-                (b.vendor_id && b.vendor_id === d.vendor_id) &&
-                (b.product_id && b.product_id === d.product_id)
-              );
-            };
-
-            const selectDevice = (d: typeof knownUsbDevices[0]) => {
-              setBlockForm({
-                usb_device_name: d.usb_device_name,
-                vendor_id: d.vendor_id ?? "",
-                product_id: d.product_id ?? "",
-                serial_number: d.serial_number ?? "",
-                reason: "",
-                target_device_ids: [],
-              });
-            };
-
-            return (
-              <div className="space-y-4 mt-2">
-                {knownUsbDevices.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-muted-foreground mb-2">Select from known devices:</p>
-                    <div className="max-h-48 overflow-y-auto rounded-lg border border-border/50 divide-y divide-border/30">
-                      {knownUsbDevices.map((d, i) => {
-                        const TypeIcon = getDeviceTypeIcon(d.usb_device_type ?? "");
-                        const blocked = isAlreadyBlocked(d);
-                        const isSelected = blockForm.vendor_id === (d.vendor_id ?? "") && blockForm.product_id === (d.product_id ?? "") && blockForm.usb_device_name === d.usb_device_name;
-                        return (
-                          <button
-                            key={i}
-                            onClick={() => !blocked && selectDevice(d)}
-                            disabled={blocked}
-                            className={cn(
-                              "w-full flex items-center gap-3 px-3 py-2.5 text-left transition-colors",
-                              blocked ? "opacity-40 cursor-not-allowed bg-muted/30" :
-                              isSelected ? "bg-primary/10 border-l-2 border-l-primary" :
-                              "hover:bg-accent/50"
-                            )}
-                          >
-                            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-muted shrink-0">
-                              <TypeIcon className="h-4 w-4 text-muted-foreground" />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <p className="text-xs font-medium text-foreground truncate">{d.usb_device_name}</p>
-                              <p className="text-[10px] text-muted-foreground">
-                                {d.vendor_id && `VID: ${d.vendor_id}`}{d.product_id && ` · PID: ${d.product_id}`}
-                                {d.serial_number && ` · S/N: ${d.serial_number.slice(0, 12)}${d.serial_number.length > 12 ? "…" : ""}`}
-                              </p>
-                            </div>
-                            <div className="text-right shrink-0">
-                              {blocked ? (
-                                <Badge variant="outline" className="text-[9px] text-destructive border-destructive/30">Blocked</Badge>
-                              ) : (
-                                <span className="text-[10px] text-muted-foreground">{d.count} events</span>
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="border-t border-border/50 pt-3">
-                  <p className="text-xs font-medium text-muted-foreground mb-2">
-                    {knownUsbDevices.length > 0 ? "Selected device details (or enter manually):" : "Enter device details:"}
-                  </p>
-                  <div className="space-y-2.5">
-                    <Input placeholder="USB Device Name" value={blockForm.usb_device_name} onChange={e => setBlockForm(f => ({ ...f, usb_device_name: e.target.value }))} className="bg-background/50 h-9 text-sm" />
-                    <div className="grid grid-cols-2 gap-2">
-                      <Input placeholder="Vendor ID (VID)" value={blockForm.vendor_id} onChange={e => setBlockForm(f => ({ ...f, vendor_id: e.target.value }))} className="bg-background/50 h-9 text-sm font-mono" />
-                      <Input placeholder="Product ID (PID)" value={blockForm.product_id} onChange={e => setBlockForm(f => ({ ...f, product_id: e.target.value }))} className="bg-background/50 h-9 text-sm font-mono" />
-                    </div>
-                    <Input placeholder="Serial Number (optional)" value={blockForm.serial_number} onChange={e => setBlockForm(f => ({ ...f, serial_number: e.target.value }))} className="bg-background/50 h-9 text-sm font-mono" />
-                    <Input placeholder="Reason for blocking (e.g. Unauthorized storage device)" value={blockForm.reason} onChange={e => setBlockForm(f => ({ ...f, reason: e.target.value }))} className="bg-background/50 h-9 text-sm" />
-
-                    {/* Blocking Scope */}
-                    <div className="rounded-lg border border-border/50 p-3 space-y-2">
-                      <p className="text-xs font-medium text-foreground">Blocking scope</p>
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() => { setBlockScope("all"); setBlockForm(f => ({ ...f, target_device_ids: [] })); }}
-                          className={cn("flex-1 rounded-lg border px-3 py-2 text-left transition-all", blockScope === "all" ? "border-primary bg-primary/5 ring-1 ring-primary/30" : "border-border/50 hover:bg-accent/30")}
-                        >
-                          <div className="flex items-center gap-2">
-                            <Shield className="h-4 w-4 text-primary" />
-                            <div>
-                              <p className="text-xs font-medium">All Computers</p>
-                              <p className="text-[10px] text-muted-foreground">Block on every device in the organization</p>
-                            </div>
-                          </div>
-                        </button>
-                        <button
-                          onClick={() => setBlockScope("specific")}
-                          className={cn("flex-1 rounded-lg border px-3 py-2 text-left transition-all", blockScope === "specific" ? "border-primary bg-primary/5 ring-1 ring-primary/30" : "border-border/50 hover:bg-accent/30")}
-                        >
-                          <div className="flex items-center gap-2">
-                            <Laptop className="h-4 w-4 text-primary" />
-                            <div>
-                              <p className="text-xs font-medium">Specific Computers</p>
-                              <p className="text-[10px] text-muted-foreground">Choose which computers to block on</p>
-                            </div>
-                          </div>
-                        </button>
-                      </div>
-
-                      {blockScope === "specific" && (
-                        <div className="mt-2">
-                          <p className="text-[11px] text-muted-foreground mb-1.5">Select target computers:</p>
-                          <div className="max-h-32 overflow-y-auto rounded-lg border border-border/30 divide-y divide-border/20">
-                            {uniqueDevices.length === 0 ? (
-                              <p className="text-xs text-muted-foreground p-3 text-center">No computers found</p>
-                            ) : uniqueDevices.map(deviceId => {
-                              const isSelected = blockForm.target_device_ids.includes(deviceId);
-                              return (
-                                <button
-                                  key={deviceId}
-                                  onClick={() => setBlockForm(f => ({
-                                    ...f,
-                                    target_device_ids: isSelected
-                                      ? f.target_device_ids.filter(d => d !== deviceId)
-                                      : [...f.target_device_ids, deviceId]
-                                  }))}
-                                  className={cn("w-full flex items-center gap-2 px-3 py-2 text-left transition-colors", isSelected ? "bg-primary/10" : "hover:bg-accent/30")}
-                                >
-                                  <div className={cn("h-4 w-4 rounded border flex items-center justify-center", isSelected ? "bg-primary border-primary" : "border-muted-foreground/30")}>
-                                    {isSelected && <svg className="h-3 w-3 text-primary-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><polyline points="20 6 9 17 4 12" /></svg>}
-                                  </div>
-                                  <Monitor className="h-3.5 w-3.5 text-muted-foreground" />
-                                  <span className="text-xs font-mono">{deviceId}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {blockForm.target_device_ids.length > 0 && (
-                            <p className="text-[10px] text-primary mt-1">{blockForm.target_device_ids.length} computer(s) selected</p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <Button className="w-full gap-1.5" onClick={handleBlockDevice} disabled={(!blockForm.usb_device_name && !blockForm.vendor_id && !blockForm.serial_number) || (blockScope === "specific" && blockForm.target_device_ids.length === 0)}>
-                      <ShieldOff className="h-4 w-4" /> {blockScope === "all" ? "Block Company-Wide" : `Block on ${blockForm.target_device_ids.length} Computer(s)`}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
+          <div className="space-y-3 mt-2">
+            <Input placeholder="USB Device Name (optional)" value={blockForm.usb_device_name} onChange={e => setBlockForm(f => ({ ...f, usb_device_name: e.target.value }))} className="bg-background/50" />
+            <div className="grid grid-cols-2 gap-2">
+              <Input placeholder="Vendor ID (VID)" value={blockForm.vendor_id} onChange={e => setBlockForm(f => ({ ...f, vendor_id: e.target.value }))} className="bg-background/50" />
+              <Input placeholder="Product ID (PID)" value={blockForm.product_id} onChange={e => setBlockForm(f => ({ ...f, product_id: e.target.value }))} className="bg-background/50" />
+            </div>
+            <Input placeholder="Serial Number (optional)" value={blockForm.serial_number} onChange={e => setBlockForm(f => ({ ...f, serial_number: e.target.value }))} className="bg-background/50" />
+            <Input placeholder="Reason for blocking" value={blockForm.reason} onChange={e => setBlockForm(f => ({ ...f, reason: e.target.value }))} className="bg-background/50" />
+            <Button className="w-full gap-1.5" onClick={handleBlockDevice}>
+              <ShieldOff className="h-4 w-4" /> Block Device
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </AppLayout>

@@ -1,6 +1,6 @@
 import { AppLayout } from "@/components/layout/AppLayout";
 import { supabase } from "@/integrations/supabase/client";
-import { resolveScreenshotUrl } from "@/lib/runtime-config";
+import { EvidenceImage } from "@/components/evidence/EvidenceImage";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
@@ -59,30 +59,17 @@ function useSessions(statusFilter: string) {
   return useQuery({
     queryKey: ["sessions", statusFilter],
     queryFn: async () => {
-      // Mark stale active sessions as idle (informational only, no termination)
-      await supabase.rpc("cleanup_stale_sessions" as any);
-
       let q = supabase
         .from("sessions")
         .select("*")
         .order("login_time", { ascending: false })
-        .limit(500);
+        .limit(200);
       if (statusFilter && statusFilter !== "all") {
         q = q.eq("status", statusFilter);
       }
       const { data, error } = await q;
       if (error) throw error;
-
-      // Deduplicate: keep only the latest session per user (by username + device_id)
-      const sessions = data as Session[];
-      const latestMap = new Map<string, Session>();
-      for (const s of sessions) {
-        const key = s.username ?? s.device_id;
-        if (!latestMap.has(key)) {
-          latestMap.set(key, s);
-        }
-      }
-      return Array.from(latestMap.values());
+      return data as Session[];
     },
   });
 }
@@ -127,33 +114,12 @@ function useSessionScreenshots(deviceId: string | null, loginTime: string | null
         .lte("ts", logoutTs)
         .order("ts", { ascending: true });
       if (error) throw error;
-      return data;
+      // Rows only: images are fetched on demand through the audited evidence-url function.
+      return data ?? [];
     },
   });
 }
 
-function useSessionHistory(username: string | null) {
-  return useQuery({
-    queryKey: ["session-history", username],
-    enabled: !!username,
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("sessions")
-        .select("*")
-        .eq("username", username!)
-        .order("login_time", { ascending: false })
-        .limit(50);
-      if (error) throw error;
-      return (data as Session[]).filter((s) => {
-        if (s.status === "logged_out") {
-          const dur = getSessionDuration(s);
-          if (dur <= 2) return false;
-        }
-        return true;
-      });
-    },
-  });
-}
 function useDeviceInfo(deviceId: string | null) {
   return useQuery({
     queryKey: ["device-info", deviceId],
@@ -221,13 +187,11 @@ function SessionDetailModal({
   open,
   onClose,
   isAdmin,
-  onSelectSession,
 }: {
   session: Session | null;
   open: boolean;
   onClose: () => void;
   isAdmin: boolean;
-  onSelectSession: (s: Session) => void;
 }) {
   const qc = useQueryClient();
   const { data: events, isLoading: eventsLoading } = useSessionEvents(
@@ -237,7 +201,6 @@ function SessionDetailModal({
     session?.device_id ?? null, session?.login_time ?? null, session?.logout_time ?? null
   );
   const { data: device } = useDeviceInfo(session?.device_id ?? null);
-  const { data: history, isLoading: historyLoading } = useSessionHistory(session?.username ?? null);
   const [deleteScreenshotId, setDeleteScreenshotId] = useState<string | null>(null);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
 
@@ -317,9 +280,8 @@ function SessionDetailModal({
           </DialogHeader>
 
           <Tabs defaultValue="overview" className="mt-2">
-            <TabsList className="grid w-full grid-cols-5">
+            <TabsList className="grid w-full grid-cols-4">
               <TabsTrigger value="overview">Overview</TabsTrigger>
-              <TabsTrigger value="history">History</TabsTrigger>
               <TabsTrigger value="timeline">Timeline</TabsTrigger>
               <TabsTrigger value="activity">Activity</TabsTrigger>
               <TabsTrigger value="screenshots">Screenshots</TabsTrigger>
@@ -476,12 +438,7 @@ function SessionDetailModal({
                         className="aspect-video bg-accent cursor-pointer"
                         onClick={() => setLightboxIdx(idx)}
                       >
-                        <img
-                          src={resolveScreenshotUrl(ss.image_url)!}
-                          alt="Screenshot"
-                          className="w-full h-full object-cover"
-                          loading="lazy"
-                        />
+                        <EvidenceImage screenshotId={ss.id} alt="Screenshot" className="w-full h-full" compact />
                         <div className="absolute inset-0 bg-foreground/0 group-hover:bg-foreground/10 transition-colors flex items-center justify-center">
                           <Maximize2 className="h-5 w-5 text-foreground/0 group-hover:text-foreground/70 transition-colors" />
                         </div>
@@ -521,11 +478,8 @@ function SessionDetailModal({
                       <ChevronLeft className="h-5 w-5" />
                     </button>
                   )}
-                  <img
-                    src={resolveScreenshotUrl(screenshots[lightboxIdx].image_url)!}
-                    alt="Screenshot"
-                    className="max-w-[90vw] max-h-[85vh] object-contain rounded-lg"
-                  />
+                  <EvidenceImage key={screenshots[lightboxIdx].id} screenshotId={screenshots[lightboxIdx].id} alt="Screenshot" allowDownload
+                    className="max-w-[90vw] max-h-[85vh] min-h-64 min-w-96 rounded-lg bg-accent" />
                   {lightboxIdx < screenshots.length - 1 && (
                     <button
                       className="absolute right-4 rounded-full p-2 bg-background/80 border border-border hover:bg-accent"
@@ -537,52 +491,6 @@ function SessionDetailModal({
                   <div className="absolute bottom-4 text-xs text-muted-foreground">
                     {lightboxIdx + 1} / {screenshots.length} · {new Date(screenshots[lightboxIdx].ts * 1000).toLocaleString()}
                   </div>
-                </div>
-              )}
-            </TabsContent>
-
-            {/* History */}
-            <TabsContent value="history" className="pt-2">
-              {historyLoading ? (
-                <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
-              ) : !history || history.length === 0 ? (
-                <p className="text-sm text-muted-foreground text-center py-8">No session history found.</p>
-              ) : (
-                <div className="space-y-2 max-h-[400px] overflow-y-auto">
-                  {history.map((h) => {
-                    const dur = getSessionDuration(h);
-                    const isCurrent = h.id === session.id;
-                    return (
-                      <div
-                        key={h.id}
-                        className={cn(
-                          "flex items-center justify-between rounded-lg border px-4 py-3 text-sm transition-colors",
-                          isCurrent
-                            ? "border-primary bg-primary/5"
-                            : "border-border hover:bg-accent/50 cursor-pointer"
-                        )}
-                        onClick={() => { if (!isCurrent) onSelectSession(h); }}
-                      >
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium text-foreground">
-                              {new Date(h.login_time).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}
-                            </span>
-                            {isCurrent && <Badge variant="outline" className="text-[10px] px-1.5 py-0">Current</Badge>}
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            {new Date(h.login_time).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
-                            {" → "}
-                            {(() => { const t = getEffectiveEndTime(h); return t ? new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "ongoing"; })()}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span className="text-xs font-mono text-muted-foreground">{formatDuration(dur)}</span>
-                          {sessionStatusBadge(h.status)}
-                        </div>
-                      </div>
-                    );
-                  })}
                 </div>
               )}
             </TabsContent>
@@ -782,12 +690,14 @@ const SessionsPage = () => {
 
   return (
     <AppLayout title="Sessions" subtitle="User session monitoring & device activity">
-      {/* Status Summary */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+      {/* Live Status Summary */}
+      <div className="grid grid-cols-3 md:grid-cols-6 gap-4 mb-6">
         <StatMini label="Total Sessions" value={stats.total} icon={<Activity className="h-4 w-4" />} />
-        <StatMini label="Active Devices" value={liveStatusCounts.active} icon={<Monitor className="h-4 w-4" />} className="text-emerald-600 dark:text-emerald-400" />
-        <StatMini label="Idle Devices" value={liveStatusCounts.idle} icon={<Clock className="h-4 w-4" />} className="text-amber-600 dark:text-amber-400" />
-        <StatMini label="Offline Devices" value={liveStatusCounts.offline} icon={<XCircle className="h-4 w-4" />} className="text-muted-foreground" />
+        <StatMini label="Session Active" value={stats.active} icon={<Monitor className="h-4 w-4" />} className="text-emerald-600 dark:text-emerald-400" />
+        <StatMini label="Session Idle" value={stats.idle} icon={<Clock className="h-4 w-4" />} className="text-amber-600 dark:text-amber-400" />
+        <StatMini label="🟢 Live Active" value={liveStatusCounts.active} icon={<Activity className="h-4 w-4" />} className="text-emerald-600 dark:text-emerald-400" />
+        <StatMini label="🟠 Live Idle" value={liveStatusCounts.idle} icon={<Clock className="h-4 w-4" />} className="text-amber-600 dark:text-amber-400" />
+        <StatMini label="⚫ Live Offline" value={liveStatusCounts.offline} icon={<XCircle className="h-4 w-4" />} className="text-muted-foreground" />
       </div>
 
       {/* Filters */}
@@ -872,7 +782,8 @@ const SessionsPage = () => {
                 <TableHead>Logout</TableHead>
                 <TableHead className="hidden md:table-cell">Duration</TableHead>
                 <TableHead className="hidden lg:table-cell">Idle</TableHead>
-                <TableHead>Status</TableHead>
+                <TableHead>Session</TableHead>
+                <TableHead>Live Status</TableHead>
                 <TableHead className="hidden md:table-cell">Last Activity</TableHead>
                 {(isAdmin || isManager) && <TableHead className="w-[80px]">Actions</TableHead>}
               </TableRow>
@@ -908,10 +819,9 @@ const SessionsPage = () => {
                     <TableCell className="hidden lg:table-cell text-xs font-mono text-amber-600 dark:text-amber-400">
                       {idle > 0 ? formatDuration(idle) : "—"}
                     </TableCell>
+                    <TableCell>{sessionStatusBadge(s.status)}</TableCell>
                     <TableCell>
-                      {s.status === "logged_out" ? (
-                        sessionStatusBadge(s.status)
-                      ) : liveStatus ? (
+                      {liveStatus ? (
                         <TooltipProvider>
                           <Tooltip>
                             <TooltipTrigger asChild>
@@ -982,7 +892,6 @@ const SessionsPage = () => {
         open={!!selectedSession}
         onClose={() => setSelectedSession(null)}
         isAdmin={isAdmin || isManager}
-        onSelectSession={(s) => setSelectedSession(s)}
       />
     </AppLayout>
   );

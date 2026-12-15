@@ -1,32 +1,28 @@
 import { AppLayout } from "@/components/layout/AppLayout";
 import { supabase } from "@/integrations/supabase/client";
 import { useState } from "react";
-import { Plus, Building2, X, Loader2, ChevronDown, ChevronUp, Layers, Trash2, Copy, Check } from "lucide-react";
+import { Plus, Building2, ChevronDown, ChevronUp, Layers, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { CompanyLogoUpload } from "@/components/admin/CompanyLogoUpload";
+import { PlatformCompanies } from "@/components/admin/PlatformCompanies";
+import { useAuth } from "@/hooks/useAuth";
+import { useLicense } from "@/hooks/useLicense";
 import { CompanyPdfExport } from "@/components/admin/CompanyPdfExport";
+import { useConfirmChange } from "@/hooks/useConfirmChange";
+import { withReason } from "@/lib/changeReason";
 
 export default function AdminCompanies() {
   const queryClient = useQueryClient();
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ name: "" });
-  const [saving, setSaving] = useState(false);
+  const { profile } = useAuth();
+  const { data: license } = useLicense();
+  const isOperator = license?.isPlatformAdmin === true;
   const [expandedCompany, setExpandedCompany] = useState<string | null>(null);
   const [newDeptName, setNewDeptName] = useState("");
   const [addingDept, setAddingDept] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  const copyCompanyId = (id: string) => {
-    navigator.clipboard.writeText(id);
-    setCopiedId(id);
-    toast.success("Company ID copied");
-    setTimeout(() => setCopiedId((current) => (current === id ? null : current)), 1500);
-  };
 
   const { data: companies, isLoading } = useQuery({
     queryKey: ["admin-companies"],
@@ -46,24 +42,6 @@ export default function AdminCompanies() {
     },
   });
 
-  const save = async () => {
-    if (!form.name.trim()) return;
-    setSaving(true);
-    const { data, error } = await supabase.from("companies").insert({ name: form.name.trim() }).select().single();
-    setSaving(false);
-    if (error) toast.error(error.message);
-    else {
-      toast.success("Company created", {
-        description: `Company ID: ${data.id}`,
-      });
-      setShowForm(false);
-      setForm({ name: "" });
-      setExpandedCompany(data.id);
-      queryClient.invalidateQueries({ queryKey: ["admin-companies"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
-    }
-  };
-
   const addDepartment = async (companyId: string) => {
     if (!newDeptName.trim()) return;
     setAddingDept(true);
@@ -77,8 +55,14 @@ export default function AdminCompanies() {
     }
   };
 
+  const { confirm, dialog } = useConfirmChange();
   const deleteDepartment = async (deptId: string) => {
-    const { error } = await supabase.from("departments").delete().eq("id", deptId);
+    const reason = await confirm({
+      title: "Delete this department?", actionLabel: "Delete department", destructive: true,
+      consequences: ["Its employees lose their department and its sub-departments move to the top level.", "Roles scoped to it are removed."],
+    });
+    if (reason === null) return;
+    const { error } = await withReason(supabase.from("departments").delete().eq("id", deptId), reason);
     if (error) toast.error(error.message);
     else {
       toast.success("Department deleted");
@@ -90,35 +74,13 @@ export default function AdminCompanies() {
     (departments ?? []).filter((d) => d.company_id === companyId);
 
   return (
-    <AppLayout title="Admin — Companies" subtitle="Create and manage companies & departments">
+    <AppLayout title="Companies" subtitle={isOperator ? "Every company on this server, each with its own users, devices and subscription" : "Your company and its departments"}>
+      {dialog}
       <div className="max-w-3xl space-y-4">
-        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Admin Panel</Link>
+        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Settings</Link>
 
-        <div className="flex justify-between items-center">
-          <p className="text-xs text-muted-foreground">{companies?.length ?? 0} companies registered</p>
-          <Button size="sm" className="h-8 text-xs gap-1.5" onClick={() => setShowForm(true)}>
-            <Plus className="h-3.5 w-3.5" /> New Company
-          </Button>
-        </div>
-
-        {showForm && (
-          <div className="bg-card border border-primary/30 rounded-xl p-5 shadow-card animate-fade-up">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-semibold text-foreground">New Company</h3>
-              <button onClick={() => setShowForm(false)}><X className="h-4 w-4 text-muted-foreground hover:text-foreground" /></button>
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium text-foreground">Company Name *</Label>
-              <Input placeholder="Acme Corp" value={form.name} onChange={e => setForm({ name: e.target.value })} className="h-9 text-sm bg-muted border-0" />
-            </div>
-            <div className="flex gap-2 mt-4">
-              <Button size="sm" className="h-8 text-xs" onClick={save} disabled={saving || !form.name.trim()}>
-                {saving ? <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1" /> Saving...</> : "Create Company"}
-              </Button>
-              <Button size="sm" variant="outline" className="h-8 text-xs border-border" onClick={() => setShowForm(false)}>Cancel</Button>
-            </div>
-          </div>
-        )}
+        {isOperator && <PlatformCompanies ownCompanyId={profile?.company_id ?? null} />}
+        {isOperator && <h2 className="pt-2 text-sm font-semibold text-foreground">Your company</h2>}
 
         <div className="bg-card border border-border rounded-xl overflow-hidden shadow-card">
           {isLoading ? (
@@ -127,7 +89,6 @@ export default function AdminCompanies() {
             <div className="flex flex-col items-center py-16 text-muted-foreground">
               <Building2 className="h-10 w-10 opacity-20 mb-3" />
               <p className="text-sm">No companies yet</p>
-              <Button size="sm" className="mt-4 h-8 text-xs" onClick={() => setShowForm(true)}><Plus className="h-3.5 w-3.5 mr-1" /> Create first company</Button>
             </div>
           ) : (
             <div className="divide-y divide-border">
@@ -163,28 +124,6 @@ export default function AdminCompanies() {
 
                     {isExpanded && (
                       <div className="px-4 pb-4 pt-1 bg-muted/10 space-y-4">
-                        {/* Company ID */}
-                        <div className="space-y-1.5">
-                          <span className="text-xs font-semibold text-foreground">Company ID</span>
-                          <div className="flex items-center gap-2">
-                            <code className="flex-1 text-xs font-mono bg-card border border-border rounded-lg px-3 py-2 text-foreground overflow-x-auto">
-                              {c.id}
-                            </code>
-                            <Button
-                              variant="outline"
-                              size="icon"
-                              className="h-8 w-8 shrink-0"
-                              onClick={() => copyCompanyId(c.id)}
-                              title="Copy Company ID"
-                            >
-                              {copiedId === c.id ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
-                            </Button>
-                          </div>
-                          <p className="text-[11px] text-muted-foreground">
-                            Use this as the <code className="bg-accent px-1 py-0.5 rounded">company_id</code> value in an agent's config.json.
-                          </p>
-                        </div>
-
                         {/* Logo section */}
                         <div className="space-y-1.5">
                           <div className="flex items-center gap-2">

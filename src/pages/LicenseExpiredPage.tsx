@@ -7,64 +7,59 @@ import { Badge } from "@/components/ui/badge";
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { STATUS_COLORS, PLAN_LABELS, type LicensePlan, type LicenseStatus } from "@/lib/license-config";
+import {
+  STATUS_COLORS, PLAN_LABELS, LICENSE_KEY_PATTERN, isLicensePlan, isLicenseStatus, normalizeLicenseKey,
+} from "@/lib/license-config";
 import { Shield } from "lucide-react";
-import { SUPABASE_URL } from "@/lib/runtime-config";
+import { useQueryClient } from "@tanstack/react-query";
+import { LICENSE_QUERY_KEY, type MyLicense } from "@/hooks/useLicense";
 
 interface LicenseExpiredPageProps {
-  license?: {
-    plan: string;
-    status: string;
-    expires_at: string | null;
-    trial_ends_at: string | null;
-  } | null;
+  license?: MyLicense | null;
 }
 
-export default function LicenseExpiredPage({ license }: LicenseExpiredPageProps) {
-  const { signOut } = useAuth();
+export default function LicenseExpiredPage({ license: lic }: LicenseExpiredPageProps) {
+  const { signOut, roles } = useAuth();
+  const isAdmin = roles.includes("admin");
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const license = lic?.hasLicense && lic.plan && lic.status
+    ? { plan: lic.plan, status: lic.status, expires_at: lic.expiresAt, trial_ends_at: lic.trialEndsAt }
+    : null;
   const [serialKey, setSerialKey] = useState("");
   const [activating, setActivating] = useState(false);
   const [activated, setActivated] = useState(false);
 
   const handleActivate = async () => {
-    if (!serialKey.trim()) {
-      toast.error("Please enter your serial key");
+    const key = normalizeLicenseKey(serialKey);
+    if (!LICENSE_KEY_PATTERN.test(key)) {
+      toast.error("License keys look like XXXXX-XXXXX-XXXXX-XXXXX");
       return;
     }
+    if (activating) return;
     setActivating(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch(
-        `${SUPABASE_URL}/functions/v1/activate-license`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session?.access_token}`,
-          },
-          body: JSON.stringify({ serial_key: serialKey }),
-        }
-      );
-      const json = await res.json();
-      if (!res.ok || json.error) {
-        toast.error(json.error || "Activation failed");
-      } else {
-        setActivated(true);
-        toast.success(json.message || "License activated!");
-        setTimeout(() => window.location.reload(), 1500);
+      const { error } = await supabase.rpc("activate_license", { _key: key });
+      if (error) {
+        toast.error(error.message || "Activation failed");
+        return;
       }
-    } catch {
-      toast.error("Network error. Please try again.");
+      setActivated(true);
+      toast.success("License activated");
+      await queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Network error. Please try again.");
     } finally {
       setActivating(false);
     }
   };
 
   const statusLabel =
-    license?.status === "suspended"
+    !license
+      ? "No Active License"
+      : license.status === "suspended"
       ? "Account Suspended"
-      : license?.status === "trial"
+      : license.status === "trial"
       ? "Trial Expired"
       : "License Expired";
 
@@ -104,14 +99,14 @@ export default function LicenseExpiredPage({ license }: LicenseExpiredPageProps)
             <div className="flex items-center justify-between">
               <span className="text-sm text-muted-foreground">Plan</span>
               <Badge variant="outline" className="text-xs">
-                {PLAN_LABELS[license.plan as LicensePlan] ?? license.plan}
+                {isLicensePlan(license.plan) ? PLAN_LABELS[license.plan] : license.plan}
               </Badge>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-sm text-muted-foreground">Status</span>
               <span
                 className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
-                  STATUS_COLORS[license.status as LicenseStatus] ?? "bg-muted text-muted-foreground"
+                  isLicenseStatus(license.status) ? STATUS_COLORS[license.status] : "bg-muted text-muted-foreground"
                 }`}
               >
                 {license.status.charAt(0).toUpperCase() + license.status.slice(1)}
@@ -137,7 +132,10 @@ export default function LicenseExpiredPage({ license }: LicenseExpiredPageProps)
         )}
 
         {/* Serial key activation */}
-        {license?.status !== "suspended" && (
+        {license?.status !== "suspended" && !isAdmin && (
+          <p className="text-xs text-muted-foreground">Ask a company admin to activate a new license key.</p>
+        )}
+        {license?.status !== "suspended" && isAdmin && (
           <div className="bg-card border border-border rounded-xl p-4 text-left space-y-3">
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-primary" />
@@ -146,12 +144,12 @@ export default function LicenseExpiredPage({ license }: LicenseExpiredPageProps)
               </p>
             </div>
             <p className="text-xs text-muted-foreground">
-              Have a license key from your administrator? Paste it below to activate your plan.
+              Have a license key from your vendor? Paste it below to activate your plan.
             </p>
             {activated ? (
               <div className="flex items-center gap-2 py-2 text-success text-sm font-medium">
                 <CheckCircle2 className="h-4 w-4" />
-                License activated! Refreshing…
+                License activated. Loading…
               </div>
             ) : (
               <div className="flex gap-2">
@@ -181,7 +179,11 @@ export default function LicenseExpiredPage({ license }: LicenseExpiredPageProps)
             <CreditCard className="h-4 w-4" />
             View Plans & Pricing
           </Button>
-          <Button onClick={() => window.location.reload()} variant="outline" className="gap-2 w-full">
+          <Button
+            onClick={() => queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY })}
+            variant="outline"
+            className="gap-2 w-full"
+          >
             <RefreshCw className="h-4 w-4" />
             Check Again
           </Button>

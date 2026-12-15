@@ -1,0 +1,309 @@
+# MoniSys self-hosted stack. Every service is independent: it reaches the others only through
+# addresses in .env (POSTGRES_HOST, AUTH_URL, REST_URL, ...), so any service can be moved to
+# another machine. See deploy/README.md for single-host and multi-host setups.
+#
+#  service    | container port | host port (default)          | who must reach it
+#  -----------+----------------+------------------------------+-------------------------------------------
+#  web        | 80             | ${WEB_PORT} 3000 (public)    | browsers
+#  gateway    | 8000           | ${GATEWAY_PORT} 8000 (public)| browsers, desktop agents
+#  db         | 5432           | 5432 (internal)              | auth, rest, realtime, storage, functions, bootstrap
+#  auth       | 9999           | 9999 (internal)              | gateway, bootstrap
+#  rest       | 3000           | 3001 (internal)              | gateway, storage
+#  realtime   | 4000           | 4000 (internal)              | gateway
+#  storage    | 5000           | 5000 (internal)              | gateway, bootstrap
+#  functions  | 9000           | 9000 (internal)              | gateway
+#  bootstrap  | -              | -                            | one-shot job (migrations + seed)
+#  logship    | -              | -                            | reads container logs, sends to functions
+
+name: monisys
+
+x-db-env: &db-env
+  POSTGRES_HOST: ${POSTGRES_HOST:-db}
+  POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+  POSTGRES_DB: ${POSTGRES_DB:-postgres}
+
+# Container logs: rotated by Docker (at most 5 x 10 MB per container); logship reads these files.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+services:
+  db:
+    logging: *logging
+    build: { context: .., dockerfile: deploy/db/Dockerfile }
+    image: monisys/db:latest
+    restart: unless-stopped
+    # Logging for System Status (deploy/logship): server errors, slow statements (1 s+), no statement
+    # text for failed requests and no bind parameters; %e adds the SQLSTATE so request errors
+    # (permissions, constraints) can be told apart from server problems.
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf", "-c", "log_min_messages=error",
+              "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse",
+              "-c", "log_min_duration_statement=1000", "-c", "log_parameter_max_length=0",
+              "-c", "log_line_prefix=%h %m [%p] %e %q%u@%d "]
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: 5432
+      POSTGRES_PORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?run scripts/generate-secrets.sh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/generate-secrets.sh}
+      JWT_SECRET: ${JWT_SECRET:?run scripts/generate-secrets.sh}
+      JWT_EXP: ${JWT_EXPIRY:-3600}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - db-config:/etc/postgresql-custom
+    ports:
+      - "${INTERNAL_BIND_ADDR:-127.0.0.1}:${DB_PUBLISHED_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  auth:
+    logging: *logging
+    image: supabase/gotrue:v2.177.0
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy, required: false }
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: ${API_EXTERNAL_URL:?set API_EXTERNAL_URL}/auth/v1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      GOTRUE_SITE_URL: ${SITE_URL:?set SITE_URL}
+      GOTRUE_URI_ALLOW_LIST: ${SITE_URL}/**
+      GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP:-true}
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: ${JWT_EXPIRY:-3600}
+      GOTRUE_JWT_SECRET: ${JWT_SECRET:?run scripts/generate-secrets.sh}
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+      GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM:-false}
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:-}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-MoniSys}
+      GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
+    ports:
+      - "${INTERNAL_BIND_ADDR:-127.0.0.1}:${AUTH_PUBLISHED_PORT:-9999}:9999"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9999/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rest:
+    logging: *logging
+    image: postgrest/postgrest:v12.2.12
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy, required: false }
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      PGRST_DB_SCHEMAS: public,storage,graphql_public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET:?run scripts/generate-secrets.sh}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_APP_SETTINGS_JWT_SECRET: ${JWT_SECRET}
+      PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXPIRY:-3600}
+    ports:
+      - "${INTERNAL_BIND_ADDR:-127.0.0.1}:${REST_PUBLISHED_PORT:-3001}:3000"
+
+  realtime:
+    logging: *logging
+    image: supabase/realtime:v2.34.47
+    # Realtime derives its tenant from this host name; the gateway sends the same Host header.
+    hostname: realtime-dev.supabase-realtime
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy, required: false }
+    environment:
+      PORT: 4000
+      DB_HOST: ${POSTGRES_HOST:-db}
+      DB_PORT: ${POSTGRES_PORT:-5432}
+      DB_USER: supabase_admin
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/generate-secrets.sh}
+      DB_NAME: ${POSTGRES_DB:-postgres}
+      DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
+      DB_ENC_KEY: supabaserealtime
+      API_JWT_SECRET: ${JWT_SECRET:?run scripts/generate-secrets.sh}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?run scripts/generate-secrets.sh}
+      ERL_AFLAGS: -proto_dist inet_tcp
+      DNS_NODES: "''"
+      RLIMIT_NOFILE: "10000"
+      APP_NAME: realtime
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+    ports:
+      - "${INTERNAL_BIND_ADDR:-127.0.0.1}:${REALTIME_PUBLISHED_PORT:-4000}:4000"
+
+  storage:
+    logging: *logging
+    image: supabase/storage-api:v1.25.7
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy, required: false }
+    environment:
+      ANON_KEY: ${ANON_KEY:?run scripts/generate-secrets.sh}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY:?run scripts/generate-secrets.sh}
+      POSTGREST_URL: ${REST_URL:-http://rest:3000}
+      PGRST_JWT_SECRET: ${JWT_SECRET:?run scripts/generate-secrets.sh}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT:-52428800}
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: stub
+      REGION: stub
+      GLOBAL_S3_BUCKET: stub
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    volumes:
+      - storage-data:/var/lib/storage
+    ports:
+      - "${INTERNAL_BIND_ADDR:-127.0.0.1}:${STORAGE_PUBLISHED_PORT:-5000}:5000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5000/status"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  functions:
+    logging: *logging
+    build: { context: .., dockerfile: deploy/functions/Dockerfile }
+    image: monisys/functions:latest
+    restart: unless-stopped
+    environment:
+      SUPABASE_URL: ${GATEWAY_INTERNAL_URL:-http://gateway:8000}
+      SUPABASE_ANON_KEY: ${ANON_KEY:?run scripts/generate-secrets.sh}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?run scripts/generate-secrets.sh}
+      SUPABASE_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      JWT_SECRET: ${JWT_SECRET}
+      CRON_SECRET: ${CRON_SECRET:-}
+      INFRA_LOG_SECRET: ${INFRA_LOG_SECRET:-}
+      POLICY_SIGNING_KEY: ${POLICY_SIGNING_KEY:-}
+      POLICY_SIGNING_PUBLIC_KEY: ${POLICY_SIGNING_PUBLIC_KEY:-}
+      # Notifications (notify-run): the same SMTP server as auth emails; secrets stay in .env.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_ADMIN_EMAIL:-}
+      WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-false}
+      SITE_URL: ${SITE_URL:-}
+      # Shown (read-only) on Settings → Server address: the address agents must use.
+      API_EXTERNAL_URL: ${API_EXTERNAL_URL:-}
+    ports:
+      - "${INTERNAL_BIND_ADDR:-127.0.0.1}:${FUNCTIONS_PUBLISHED_PORT:-9000}:9000"
+
+  gateway:
+    logging: *logging
+    build: { context: .., dockerfile: deploy/gateway/Dockerfile }
+    image: monisys/gateway:latest
+    restart: unless-stopped
+    depends_on:
+      auth: { condition: service_started, required: false }
+      rest: { condition: service_started, required: false }
+      realtime: { condition: service_started, required: false }
+      storage: { condition: service_started, required: false }
+      functions: { condition: service_started, required: false }
+    environment:
+      AUTH_URL: ${AUTH_URL:-http://auth:9999}
+      REST_URL: ${REST_URL:-http://rest:3000}
+      REALTIME_URL: ${REALTIME_URL:-http://realtime:4000}
+      STORAGE_URL: ${STORAGE_URL:-http://storage:5000}
+      FUNCTIONS_URL: ${FUNCTIONS_URL:-http://functions:9000}
+      SITE_URL: ${SITE_URL:?set SITE_URL}
+      CORS_EXTRA_ORIGIN: ${CORS_EXTRA_ORIGIN:--}
+    ports:
+      - "${PUBLIC_BIND_ADDR:-0.0.0.0}:${GATEWAY_PORT:-8000}:8000"
+
+  web:
+    logging: *logging
+    build: { context: .., dockerfile: deploy/web/Dockerfile }
+    image: monisys/web:latest
+    restart: unless-stopped
+    environment:
+      # The console's API URL. Default "same-origin": the web container proxies the API paths to
+      # the gateway, so sign-in keeps working when the server's address changes. Set WEB_API_URL
+      # to the gateway's public URL only when the gateway is not reachable as "gateway:8000".
+      API_EXTERNAL_URL: ${WEB_API_URL:-same-origin}
+      ANON_KEY: ${ANON_KEY:?run scripts/generate-secrets.sh}
+    ports:
+      - "${PUBLIC_BIND_ADDR:-0.0.0.0}:${WEB_PORT:-3000}:80"
+
+  bootstrap:
+    logging: *logging
+    build: { context: .., dockerfile: deploy/bootstrap/Dockerfile }
+    image: monisys/bootstrap:latest
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy, required: false }
+      auth: { condition: service_healthy, required: false }
+      storage: { condition: service_healthy, required: false }
+    environment:
+      <<: *db-env
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/generate-secrets.sh}
+      AUTH_URL: ${AUTH_URL:-http://auth:9999}
+      STORAGE_URL: ${STORAGE_URL:-http://storage:5000}
+      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?run scripts/generate-secrets.sh}
+      SITE_URL: ${SITE_URL:-}
+      COMPANY_NAME: ${COMPANY_NAME:-Aroma}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?set ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run scripts/generate-secrets.sh}
+
+  # Optional automatic HTTPS for web + API: docker compose --profile tls up -d caddy
+  caddy:
+    logging: *logging
+    image: caddy:2.8-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    environment:
+      WEB_DOMAIN: ${WEB_DOMAIN:-}
+      API_DOMAIN: ${API_DOMAIN:-}
+      WEB_UPSTREAM: ${WEB_UPSTREAM:-web:80}
+      GATEWAY_UPSTREAM: ${GATEWAY_UPSTREAM:-gateway:8000}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    ports:
+      - "80:80"
+      - "443:443"
+
+  # Ships warnings and errors of the containers above to System Status -> Logs (platform admins).
+  # Reads Docker's json-file logs read-only (no Docker socket). Set DOCKER_ROOT_DIR if Docker keeps
+  # its data elsewhere than /var/lib/docker; without INFRA_LOG_SECRET it stays idle.
+  logship:
+    build: { context: .., dockerfile: deploy/logship/Dockerfile }
+    image: monisys/logship:latest
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      INFRA_LOG_SECRET: ${INFRA_LOG_SECRET:-}
+      INFRA_LOG_URL: ${FUNCTIONS_URL:-http://functions:9000}/log-ingest-infra
+      DOCKER_CONTAINERS_DIR: /docker-containers
+      STATE_DIR: /state
+    volumes:
+      - ${DOCKER_ROOT_DIR:-/var/lib/docker}/containers:/docker-containers:ro
+      - logship-state:/state
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    depends_on: [functions]
+
+volumes:
+  logship-state:
+  db-data:
+  db-config:
+  storage-data:
+  caddy-data:

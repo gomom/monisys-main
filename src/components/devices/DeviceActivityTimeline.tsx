@@ -1,13 +1,9 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { Loader2, Clock, CalendarIcon, ChevronLeft, ChevronRight } from "lucide-react";
+import { Loader2, Clock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Calendar } from "@/components/ui/calendar";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { format, startOfDay, endOfDay, isToday, subDays, addDays, isFuture } from "date-fns";
 import {
   Tooltip,
   TooltipContent,
@@ -44,34 +40,30 @@ const IDLE_GAP_MS = 2 * 60 * 1000; // 2 min gap = idle
 const OFFLINE_GAP_MS = 5 * 60 * 1000; // 5 min gap = offline
 
 export function DeviceActivityTimeline({ deviceId, hours = 24 }: DeviceActivityTimelineProps) {
-  const [selectedDate, setSelectedDate] = useState<Date>(new Date());
-  const isViewingToday = isToday(selectedDate);
-
-  const dayStart = startOfDay(selectedDate).getTime();
-  const dayEnd = isViewingToday ? Date.now() : endOfDay(selectedDate).getTime();
-  const windowStartTs = Math.floor(dayStart / 1000);
-  const windowEndTs = Math.floor(dayEnd / 1000);
+  const now = Date.now();
+  const windowStart = now - hours * 60 * 60 * 1000;
+  const windowStartTs = Math.floor(windowStart / 1000);
 
   const { data: events, isLoading } = useQuery({
-    queryKey: ["device-timeline-events", deviceId, format(selectedDate, "yyyy-MM-dd")],
+    queryKey: ["device-timeline-events", deviceId, hours],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("events")
         .select("ts, type")
         .eq("device_id", deviceId)
         .gte("ts", windowStartTs)
-        .lte("ts", windowEndTs)
         .order("ts", { ascending: true })
         .limit(1000);
       if (error) throw error;
       return data;
     },
-    refetchInterval: isViewingToday ? 30_000 : false,
+    refetchInterval: 30_000,
   });
 
   const segments = useMemo(() => {
     if (!events || events.length === 0) return [];
 
+    // Get all event timestamps (in ms), sorted
     const timestamps = events.map((e) => e.ts * 1000).sort((a, b) => a - b);
     const result: TimelineSegment[] = [];
 
@@ -82,32 +74,37 @@ export function DeviceActivityTimeline({ deviceId, hours = 24 }: DeviceActivityT
       const gap = timestamps[i] - prevTs;
 
       if (gap > OFFLINE_GAP_MS) {
+        // Close active segment
         result.push({ start: segStart, end: prevTs, status: "active" });
+        // Insert offline gap
         result.push({ start: prevTs, end: timestamps[i], status: "offline" });
         segStart = timestamps[i];
       } else if (gap > IDLE_GAP_MS) {
+        // Close active segment
         result.push({ start: segStart, end: prevTs, status: "active" });
+        // Insert idle gap
         result.push({ start: prevTs, end: timestamps[i], status: "idle" });
         segStart = timestamps[i];
       }
       prevTs = timestamps[i];
     }
 
+    // Close final segment
     const lastTs = timestamps[timestamps.length - 1];
+    const sinceLastEvent = now - lastTs;
     result.push({ start: segStart, end: lastTs, status: "active" });
 
-    if (isViewingToday) {
-      const sinceLastEvent = Date.now() - lastTs;
-      if (sinceLastEvent > OFFLINE_GAP_MS) {
-        result.push({ start: lastTs, end: Date.now(), status: "offline" });
-      } else if (sinceLastEvent > IDLE_GAP_MS) {
-        result.push({ start: lastTs, end: Date.now(), status: "idle" });
-      }
+    // If the device hasn't sent events recently, add trailing idle/offline
+    if (sinceLastEvent > OFFLINE_GAP_MS) {
+      result.push({ start: lastTs, end: now, status: "offline" });
+    } else if (sinceLastEvent > IDLE_GAP_MS) {
+      result.push({ start: lastTs, end: now, status: "idle" });
     }
 
     return result;
-  }, [events, isViewingToday, selectedDate]);
+  }, [events, now]);
 
+  // Compute totals
   const totals = useMemo(() => {
     const t = { active: 0, idle: 0, offline: 0 };
     for (const seg of segments) {
@@ -116,12 +113,21 @@ export function DeviceActivityTimeline({ deviceId, hours = 24 }: DeviceActivityT
     return t;
   }, [segments]);
 
-  const totalWindow = dayEnd - dayStart;
+  const totalWindow = now - windowStart;
 
   if (isLoading) {
     return (
       <div className="flex justify-center py-8">
         <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  if (!events || events.length === 0) {
+    return (
+      <div className="rounded-lg border border-border p-6 text-center">
+        <Clock className="h-6 w-6 text-muted-foreground/40 mx-auto mb-2" />
+        <p className="text-sm text-muted-foreground">No activity recorded in the last {hours} hours.</p>
       </div>
     );
   }
@@ -140,181 +146,122 @@ export function DeviceActivityTimeline({ deviceId, hours = 24 }: DeviceActivityT
 
   return (
     <div className="space-y-4">
-      {/* Date picker */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={() => setSelectedDate((d) => subDays(d, 1))}
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs font-medium">
-                <CalendarIcon className="h-3.5 w-3.5" />
-                {isViewingToday ? "Today" : format(selectedDate, "MMM d, yyyy")}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent className="w-auto p-0" align="center">
-              <Calendar
-                mode="single"
-                selected={selectedDate}
-                onSelect={(d) => d && setSelectedDate(d)}
-                disabled={(date) => isFuture(date)}
-                initialFocus
-                className={cn("p-3 pointer-events-auto")}
-              />
-            </PopoverContent>
-          </Popover>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            disabled={isViewingToday}
-            onClick={() => setSelectedDate((d) => addDays(d, 1))}
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
+      {/* Summary stats */}
+      <div className="grid grid-cols-3 gap-3 text-center">
+        <div className="rounded-md bg-emerald-500/10 p-3">
+          <p className="text-lg font-bold text-emerald-600 dark:text-emerald-400">
+            {formatDuration(totals.active)}
+          </p>
+          <p className="text-xs text-muted-foreground">Active</p>
         </div>
-        {!isViewingToday && (
-          <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => setSelectedDate(new Date())}>
-            Back to Today
-          </Button>
-        )}
+        <div className="rounded-md bg-amber-500/10 p-3">
+          <p className="text-lg font-bold text-amber-600 dark:text-amber-400">
+            {formatDuration(totals.idle)}
+          </p>
+          <p className="text-xs text-muted-foreground">Idle</p>
+        </div>
+        <div className="rounded-md bg-muted p-3">
+          <p className="text-lg font-bold text-muted-foreground">
+            {formatDuration(totals.offline)}
+          </p>
+          <p className="text-xs text-muted-foreground">Offline</p>
+        </div>
       </div>
 
-      {!events || events.length === 0 ? (
-        <div className="rounded-lg border border-border p-6 text-center">
-          <Clock className="h-6 w-6 text-muted-foreground/40 mx-auto mb-2" />
-          <p className="text-sm text-muted-foreground">
-            No activity recorded on {isViewingToday ? "today" : format(selectedDate, "MMM d, yyyy")}.
-          </p>
+      {/* Visual timeline bar */}
+      <div className="space-y-2">
+        <div className="flex justify-between text-xs text-muted-foreground">
+          <span>{formatTime(windowStart)}</span>
+          <span className="font-medium text-foreground">Last {hours}h Activity Timeline</span>
+          <span>{formatTime(now)}</span>
         </div>
-      ) : (
-        <>
-          {/* Summary stats */}
-          <div className="grid grid-cols-3 gap-3 text-center">
-            <div className="rounded-md bg-emerald-500/10 p-3">
-              <p className="text-lg font-bold text-emerald-600 dark:text-emerald-400">
-                {formatDuration(totals.active)}
-              </p>
-              <p className="text-xs text-muted-foreground">Active</p>
-            </div>
-            <div className="rounded-md bg-amber-500/10 p-3">
-              <p className="text-lg font-bold text-amber-600 dark:text-amber-400">
-                {formatDuration(totals.idle)}
-              </p>
-              <p className="text-xs text-muted-foreground">Idle</p>
-            </div>
-            <div className="rounded-md bg-muted p-3">
-              <p className="text-lg font-bold text-muted-foreground">
-                {formatDuration(totals.offline)}
-              </p>
-              <p className="text-xs text-muted-foreground">Offline</p>
-            </div>
-          </div>
-
-          {/* Visual timeline bar */}
-          <div className="space-y-2">
-            <div className="flex justify-between text-xs text-muted-foreground">
-              <span>{formatTime(dayStart)}</span>
-              <span className="font-medium text-foreground">
-                {isViewingToday ? "Today's Timeline" : format(selectedDate, "EEEE, MMM d")}
-              </span>
-              <span>{formatTime(dayEnd)}</span>
-            </div>
-            <TooltipProvider delayDuration={100}>
-              <div className="flex h-8 w-full rounded-md overflow-hidden border border-border bg-muted/30">
-                {segments.map((seg, idx) => {
-                  const widthPercent = ((seg.end - seg.start) / totalWindow) * 100;
-                  if (widthPercent < 0.15) return null;
-                  return (
-                    <Tooltip key={idx}>
-                      <TooltipTrigger asChild>
-                        <div
-                          className={cn(
-                            statusColor[seg.status],
-                            "h-full transition-opacity hover:opacity-80 cursor-default",
-                            seg.status === "active" && "opacity-90"
-                          )}
-                          style={{ width: `${widthPercent}%`, minWidth: "2px" }}
-                        />
-                      </TooltipTrigger>
-                      <TooltipContent side="top" className="text-xs space-y-0.5">
-                        <p className="font-semibold">{statusLabel[seg.status]}</p>
-                        <p>{formatTime(seg.start)} → {formatTime(seg.end)}</p>
-                        <p className="text-muted-foreground">{formatDuration(seg.end - seg.start)}</p>
-                      </TooltipContent>
-                    </Tooltip>
-                  );
-                })}
-              </div>
-            </TooltipProvider>
-
-            {/* Legend */}
-            <div className="flex items-center gap-4 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Active
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" /> Idle
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-muted-foreground/30" /> Offline
-              </span>
-            </div>
-          </div>
-
-          {/* Detailed segments list */}
-          <div className="rounded-lg border border-border p-4 space-y-2">
-            <h4 className="text-sm font-medium text-foreground flex items-center gap-2 mb-3">
-              <Clock className="h-4 w-4 text-muted-foreground" />
-              Activity Segments ({segments.length})
-            </h4>
-            <div className="max-h-[250px] overflow-y-auto space-y-1.5">
-              {segments.map((seg, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center justify-between rounded-md bg-muted/50 px-3 py-2 text-sm"
-                >
-                  <div className="flex items-center gap-3">
-                    <span
+        <TooltipProvider delayDuration={100}>
+          <div className="flex h-8 w-full rounded-md overflow-hidden border border-border bg-muted/30">
+            {segments.map((seg, idx) => {
+              const widthPercent = ((seg.end - seg.start) / totalWindow) * 100;
+              if (widthPercent < 0.15) return null; // skip tiny segments
+              return (
+                <Tooltip key={idx}>
+                  <TooltipTrigger asChild>
+                    <div
                       className={cn(
-                        "h-2.5 w-2.5 rounded-full",
-                        statusColor[seg.status]
+                        statusColor[seg.status],
+                        "h-full transition-opacity hover:opacity-80 cursor-default",
+                        seg.status === "active" && "opacity-90"
                       )}
+                      style={{ width: `${widthPercent}%`, minWidth: "2px" }}
                     />
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "text-[11px] border",
-                        seg.status === "active"
-                          ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                          : seg.status === "idle"
-                          ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
-                          : "bg-muted text-muted-foreground border-border"
-                      )}
-                    >
-                      {statusLabel[seg.status]}
-                    </Badge>
-                    <div className="text-xs">
-                      <span className="text-foreground">{formatTime(seg.start)}</span>
-                      <span className="text-muted-foreground mx-1.5">→</span>
-                      <span className="text-foreground">{formatTime(seg.end)}</span>
-                    </div>
-                  </div>
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {formatDuration(seg.end - seg.start)}
-                  </span>
-                </div>
-              ))}
-            </div>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" className="text-xs space-y-0.5">
+                    <p className="font-semibold">{statusLabel[seg.status]}</p>
+                    <p>{formatTime(seg.start)} → {formatTime(seg.end)}</p>
+                    <p className="text-muted-foreground">{formatDuration(seg.end - seg.start)}</p>
+                  </TooltipContent>
+                </Tooltip>
+              );
+            })}
           </div>
-        </>
-      )}
+        </TooltipProvider>
+
+        {/* Legend */}
+        <div className="flex items-center gap-4 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Active
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" /> Idle
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-muted-foreground/30" /> Offline
+          </span>
+        </div>
+      </div>
+
+      {/* Detailed segments list */}
+      <div className="rounded-lg border border-border p-4 space-y-2">
+        <h4 className="text-sm font-medium text-foreground flex items-center gap-2 mb-3">
+          <Clock className="h-4 w-4 text-muted-foreground" />
+          Activity Segments ({segments.length})
+        </h4>
+        <div className="max-h-[250px] overflow-y-auto space-y-1.5">
+          {segments.map((seg, idx) => (
+            <div
+              key={idx}
+              className="flex items-center justify-between rounded-md bg-muted/50 px-3 py-2 text-sm"
+            >
+              <div className="flex items-center gap-3">
+                <span
+                  className={cn(
+                    "h-2.5 w-2.5 rounded-full",
+                    statusColor[seg.status]
+                  )}
+                />
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "text-[11px] border",
+                    seg.status === "active"
+                      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                      : seg.status === "idle"
+                      ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
+                      : "bg-muted text-muted-foreground border-border"
+                  )}
+                >
+                  {statusLabel[seg.status]}
+                </Badge>
+                <div className="text-xs">
+                  <span className="text-foreground">{formatTime(seg.start)}</span>
+                  <span className="text-muted-foreground mx-1.5">→</span>
+                  <span className="text-foreground">{formatTime(seg.end)}</span>
+                </div>
+              </div>
+              <span className="text-xs font-medium text-muted-foreground">
+                {formatDuration(seg.end - seg.start)}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

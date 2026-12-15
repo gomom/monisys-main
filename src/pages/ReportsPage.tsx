@@ -11,15 +11,13 @@ import {
   Globe, Usb, FileText, TrendingUp, List, LayoutGrid, ChevronRight,
   AppWindow, Eye, Shield, CalendarDays, Filter,
 } from "lucide-react";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useCallback } from "react";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   PieChart, Pie, Cell, AreaChart, Area, Legend, ComposedChart, Line,
 } from "recharts";
 import { format } from "date-fns";
-import { toast } from "sonner";
-import { FileDown } from "lucide-react";
-import { UserInsightsReport } from "@/components/reports/UserInsightsReport";
+import { isDeviceOnline } from "@/lib/deviceStatus";
 
 const COLORS = [
   "hsl(var(--primary))", "hsl(280 67% 60%)", "hsl(var(--success))",
@@ -94,13 +92,13 @@ const ReportsPage = () => {
   }, [devices]);
 
   // Period filter
-  const getPeriodStart = () => {
+  const getPeriodStart = useCallback(() => {
     const now = new Date();
     if (period === "day") return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
     if (period === "week") return (now.getTime() - 7 * 86400000) / 1000;
     if (period === "month") return (now.getTime() - 30 * 86400000) / 1000;
     return 0;
-  };
+  }, [period]);
 
   // Filtered data
   const filtered = useMemo(() => {
@@ -131,7 +129,7 @@ const ReportsPage = () => {
       return true;
     });
     return { events: fe, alerts: fa, sessions: fs, usb: fu };
-  }, [events, alerts, sessions, usbEvents, filterUser, filterDevice, period]);
+  }, [events, alerts, sessions, usbEvents, filterUser, filterDevice, getPeriodStart]);
 
   // ─── Top Apps by time (duration-based from app_usage events) ───
   const topAppsData = useMemo(() => {
@@ -232,26 +230,18 @@ const ReportsPage = () => {
     return Array.from(map.entries()).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, value]) => ({ name, value }));
   }, [filtered.usb]);
 
-  // App productivity breakdown (includes web_activity events)
+  // App productivity breakdown
   const productivityData = useMemo(() => {
     const ruleMap = new Map<string, string>();
     (appRules ?? []).forEach((r) => ruleMap.set(r.app_name.toLowerCase(), r.category));
     let productive = 0, neutral = 0, unproductive = 0;
-    filtered.events
-      .filter((e) => e.type === "app_usage" || e.type === "web_activity")
-      .forEach((e) => {
-        const d = e.data as Record<string, unknown> | null;
-        let name = "";
-        if (e.type === "web_activity") {
-          name = String(d?.domain || d?.url || d?.title || "").toLowerCase();
-        } else {
-          name = String(d?.app_name ?? d?.app ?? "").toLowerCase();
-        }
-        const cat = ruleMap.get(name) ?? "neutral";
-        if (cat === "productive") productive++;
-        else if (cat === "unproductive") unproductive++;
-        else neutral++;
-      });
+    filtered.events.filter((e) => e.type === "app_usage").forEach((e) => {
+      const appName = ((e.data as Record<string, unknown>)?.app_name as string ?? "").toLowerCase();
+      const cat = ruleMap.get(appName) ?? "neutral";
+      if (cat === "productive") productive++;
+      else if (cat === "unproductive") unproductive++;
+      else neutral++;
+    });
     const total = productive + neutral + unproductive;
     if (total === 0) return [];
     return [
@@ -313,14 +303,14 @@ const ReportsPage = () => {
   const totalEvents = filtered.events.length;
   const totalAlerts = filtered.alerts.length;
   const unresolvedAlerts = filtered.alerts.filter((a) => !a.resolved).length;
-  const onlineDevices = (devices ?? []).filter((d) => d.status === "online").length;
+  const onlineDevices = (devices ?? []).filter((d) => isDeviceOnline(d)).length;
   const sessionStats = useMemo(() => {
     const totalSessions = filtered.sessions.length;
     const activeSessions = filtered.sessions.filter((s) => s.status === "active").length;
     return { totalSessions, activeSessions };
   }, [filtered.sessions]);
 
-  // Export CSV
+  // Export
   const handleExport = () => {
     const lines = [
       "MONITORING REPORT",
@@ -358,155 +348,6 @@ const ReportsPage = () => {
     a.download = `report-${new Date().toISOString().split("T")[0]}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  };
-
-  // Export PDF
-  const handleExportPDF = async () => {
-    toast.info("Generating PDF report…");
-    try {
-      const { default: jsPDF } = await import("jspdf");
-      const { default: autoTable } = await import("jspdf-autotable");
-      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-      const pageW = doc.internal.pageSize.getWidth();
-      const margin = 14;
-      let y = 14;
-
-      // Title
-      doc.setFontSize(16);
-      doc.setTextColor(30);
-      doc.text("Monitoring Report", margin, y);
-      y += 7;
-      doc.setFontSize(9);
-      doc.setTextColor(120);
-      const periodLabel = period === "day" ? "Today" : period === "week" ? "Last 7 Days" : period === "month" ? "Last 30 Days" : "All Time";
-      doc.text(`Period: ${periodLabel} | User: ${filterUser === "all" ? "All" : filterUser} | Device: ${filterDevice === "all" ? "All" : filterDevice}`, margin, y);
-      doc.text(`Generated: ${new Date().toLocaleString()}`, pageW - margin, y, { align: "right" });
-      y += 4;
-      doc.setDrawColor(200);
-      doc.line(margin, y, pageW - margin, y);
-      y += 8;
-
-      // Summary
-      doc.setFontSize(12);
-      doc.setTextColor(30);
-      doc.text("Summary", margin, y);
-      y += 6;
-      autoTable(doc, {
-        startY: y,
-        margin: { left: margin, right: margin },
-        head: [["Metric", "Value"]],
-        body: [
-          ["Total Events", String(totalEvents)],
-          ["Total Alerts", String(totalAlerts)],
-          ["Unresolved Alerts", String(unresolvedAlerts)],
-          ["Total Sessions", String(sessionStats.totalSessions)],
-          ["Active Sessions", String(sessionStats.activeSessions)],
-          ["USB Events", String(filtered.usb.length)],
-          ["Online Devices", `${onlineDevices}/${(devices ?? []).length}`],
-          ["Active Users", String(userDetailTable.length)],
-        ],
-        styles: { fontSize: 8, cellPadding: 2 },
-        headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 8 },
-        columnStyles: { 0: { fontStyle: "bold" } },
-      });
-      y = (doc as any).lastAutoTable.finalY + 10;
-
-      // Event Type Breakdown
-      if (typeData.length > 0) {
-        if (y > 240) { doc.addPage(); y = 14; }
-        doc.setFontSize(12);
-        doc.setTextColor(30);
-        doc.text("Event Type Breakdown", margin, y);
-        y += 6;
-        autoTable(doc, {
-          startY: y,
-          margin: { left: margin, right: margin },
-          head: [["Event Type", "Count"]],
-          body: typeData.map((d) => [d.name.replace("_", " "), String(d.value)]),
-          styles: { fontSize: 8, cellPadding: 2 },
-          headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 8 },
-        });
-        y = (doc as any).lastAutoTable.finalY + 10;
-      }
-
-      // Top Apps
-      if (topAppsData.length > 0) {
-        if (y > 240) { doc.addPage(); y = 14; }
-        doc.setFontSize(12);
-        doc.setTextColor(30);
-        doc.text("Top Applications", margin, y);
-        y += 6;
-        autoTable(doc, {
-          startY: y,
-          margin: { left: margin, right: margin },
-          head: [["Application", "Hours", "Events"]],
-          body: topAppsData.map((d) => [d.fullName, String(d.hours), String(d.count)]),
-          styles: { fontSize: 8, cellPadding: 2 },
-          headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 8 },
-        });
-        y = (doc as any).lastAutoTable.finalY + 10;
-      }
-
-      // User Breakdown
-      if (userDetailTable.length > 0) {
-        if (y > 220) { doc.addPage(); y = 14; }
-        doc.setFontSize(12);
-        doc.setTextColor(30);
-        doc.text("Per-User Breakdown", margin, y);
-        y += 6;
-        autoTable(doc, {
-          startY: y,
-          margin: { left: margin, right: margin },
-          head: [["User", "Events", "App Usage", "Alerts", "Sessions", "USB", "Risk"]],
-          body: userDetailTable.map((r) => {
-            const risk = r.alerts > 10 ? "High" : r.alerts > 3 ? "Medium" : "Low";
-            return [r.user, String(r.events), String(r.appUsage), String(r.alerts), String(r.sessions), String(r.usbEvents), risk];
-          }),
-          styles: { fontSize: 7, cellPadding: 2 },
-          headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 7 },
-        });
-        y = (doc as any).lastAutoTable.finalY + 10;
-      }
-
-      // Alerts Table
-      if (filtered.alerts.length > 0) {
-        if (y > 220) { doc.addPage(); y = 14; }
-        doc.setFontSize(12);
-        doc.setTextColor(30);
-        doc.text("Alert Details", margin, y);
-        y += 6;
-        autoTable(doc, {
-          startY: y,
-          margin: { left: margin, right: margin },
-          head: [["Type", "Severity", "Message", "Device", "Resolved", "Time"]],
-          body: filtered.alerts.slice(0, 100).map((a) => [
-            a.type,
-            a.severity,
-            a.message.length > 50 ? a.message.slice(0, 47) + "..." : a.message,
-            a.device_id,
-            a.resolved ? "Yes" : "No",
-            new Date(a.ts * 1000).toLocaleString(),
-          ]),
-          styles: { fontSize: 6, cellPadding: 1.5 },
-          headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 7 },
-        });
-      }
-
-      // Footer
-      const totalPages = doc.getNumberOfPages();
-      for (let i = 1; i <= totalPages; i++) {
-        doc.setPage(i);
-        doc.setFontSize(7);
-        doc.setTextColor(150);
-        doc.text(`Monitoring Report — Page ${i}/${totalPages}`, pageW / 2, doc.internal.pageSize.getHeight() - 6, { align: "center" });
-      }
-
-      doc.save(`monitoring-report-${new Date().toISOString().split("T")[0]}.pdf`);
-      toast.success("PDF report generated");
-    } catch (err) {
-      console.error(err);
-      toast.error("Failed to generate PDF");
-    }
   };
 
   const getEventIcon = (type: string) => {
@@ -612,12 +453,9 @@ const ReportsPage = () => {
                 ))}
               </SelectContent>
             </Select>
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto">
               <Button onClick={handleExport} variant="outline" size="sm" className="gap-1.5 text-xs h-8">
-                <Download className="h-3.5 w-3.5" /> CSV
-              </Button>
-              <Button onClick={handleExportPDF} size="sm" className="gap-1.5 text-xs h-8 bg-primary text-primary-foreground">
-                <FileDown className="h-3.5 w-3.5" /> PDF Report
+                <Download className="h-3.5 w-3.5" /> Export CSV
               </Button>
             </div>
           </div>
@@ -915,7 +753,83 @@ const ReportsPage = () => {
 
           {/* ─── USER INSIGHTS ─── */}
           {activeSection === "user-insights" && (
-            <UserInsightsReport />
+            <div className="space-y-5">
+              {/* Top Users Chart */}
+              <div className="glass-card rounded-xl">
+                <div className="border-b border-border/50 px-5 py-4">
+                  <h3 className="text-sm font-semibold text-foreground">User Activity Comparison</h3>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">Events and alerts per user</p>
+                </div>
+                <div className="p-5">
+                  {userBarData.length === 0 ? (
+                    <p className="text-sm text-muted-foreground text-center py-12">No user data</p>
+                  ) : (
+                    <ResponsiveContainer width="100%" height={300}>
+                      <BarChart data={userBarData}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+                        <XAxis dataKey="user" tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} tickLine={false} axisLine={false} angle={-25} textAnchor="end" height={50} />
+                        <YAxis tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} tickLine={false} axisLine={false} />
+                        <Tooltip contentStyle={tooltipStyle} />
+                        <Legend iconSize={8} wrapperStyle={{ fontSize: "11px" }} />
+                        <Bar dataKey="events" fill="hsl(var(--primary))" radius={[3, 3, 0, 0]} maxBarSize={32} name="Events" />
+                        <Bar dataKey="apps" fill="hsl(280 67% 60%)" radius={[3, 3, 0, 0]} maxBarSize={32} name="App Usage" />
+                        <Bar dataKey="alerts" fill="hsl(var(--destructive) / 0.7)" radius={[3, 3, 0, 0]} maxBarSize={32} name="Alerts" />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
+              </div>
+
+              {/* User Details Table */}
+              <div className="glass-card rounded-xl overflow-hidden">
+                <div className="border-b border-border/50 px-5 py-4">
+                  <h3 className="text-sm font-semibold text-foreground">Detailed User Breakdown</h3>
+                </div>
+                {userDetailTable.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-muted-foreground">No data for selected filters</div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full">
+                      <thead>
+                        <tr className="border-b border-border/50 bg-accent/30">
+                          <th className="px-4 py-2.5 text-left text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">User</th>
+                          <th className="px-4 py-2.5 text-right text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Events</th>
+                          <th className="px-4 py-2.5 text-right text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">App Usage</th>
+                          <th className="px-4 py-2.5 text-right text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Alerts</th>
+                          <th className="px-4 py-2.5 text-right text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Sessions</th>
+                          <th className="px-4 py-2.5 text-right text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">USB</th>
+                          <th className="px-4 py-2.5 text-right text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Risk</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/30">
+                        {userDetailTable.map((r) => {
+                          const risk = r.alerts > 10 ? "high" : r.alerts > 3 ? "medium" : "low";
+                          return (
+                            <tr key={r.user} className="hover:bg-accent/30 transition-colors">
+                              <td className="px-4 py-2.5 text-sm font-medium text-foreground">{r.user}</td>
+                              <td className="px-4 py-2.5 text-sm text-right text-foreground tabular-nums">{r.events}</td>
+                              <td className="px-4 py-2.5 text-sm text-right text-foreground tabular-nums">{r.appUsage}</td>
+                              <td className="px-4 py-2.5 text-sm text-right">
+                                <span className={r.alerts > 0 ? "text-destructive font-medium" : "text-muted-foreground"}>{r.alerts}</span>
+                              </td>
+                              <td className="px-4 py-2.5 text-sm text-right text-foreground tabular-nums">{r.sessions}</td>
+                              <td className="px-4 py-2.5 text-sm text-right text-foreground tabular-nums">{r.usbEvents}</td>
+                              <td className="px-4 py-2.5 text-right">
+                                <Badge variant="outline" className={`text-[10px] ${
+                                  risk === "high" ? "border-destructive/30 text-destructive bg-destructive/10" :
+                                  risk === "medium" ? "border-amber-500/30 text-amber-500 bg-amber-500/10" :
+                                  "border-emerald-500/30 text-emerald-500 bg-emerald-500/10"
+                                }`}>{risk}</Badge>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
           )}
 
           {/* ─── ALERTS REPORT ─── */}

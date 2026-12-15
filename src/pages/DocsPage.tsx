@@ -4,22 +4,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   BookOpen, Download, Terminal, Shield, Server, Key, Users,
   Apple, Code, FileText, Cpu, CheckCircle2, Copy, ExternalLink, Monitor,
-  Package, HardDrive, Settings2, Chrome, Upload,
+  Package, HardDrive,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
-import { useState, useEffect } from "react";
 import macAgentCode from "@/docs/macos-agent.py?raw";
 import winAgentCode from "@/docs/windows-agent.py?raw";
-import { useAuth } from "@/hooks/useAuth";
-import { SUPABASE_URL } from "@/lib/runtime-config";
+import { API_URL } from "@/lib/apiUrl";
+import { copyText } from "@/lib/clipboard";
 
 const copyCode = (text: string) => {
-  navigator.clipboard.writeText(text);
-  toast.success("Copied to clipboard");
+  copyText(text).then(() => toast.success("Copied to clipboard"), () => toast.error("Copy failed"));
 };
 
 const CodeBlock = ({ code, language }: { code: string; language?: string }) => (
@@ -36,8 +31,8 @@ const CodeBlock = ({ code, language }: { code: string; language?: string }) => (
   </div>
 );
 
-const downloadFile = (filename: string, content: string, mime = "application/octet-stream") => {
-  const blob = new Blob([content], { type: mime });
+const downloadJson = (filename: string, content: string) => {
+  const blob = new Blob([content], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -47,13 +42,8 @@ const downloadFile = (filename: string, content: string, mime = "application/oct
   toast.success(`${filename} downloaded`);
 };
 
-const downloadJson = (filename: string, content: string) =>
-  downloadFile(filename, content, "application/json");
-
 const DocsPage = () => {
-  const { profile } = useAuth();
-  const agentIngestUrl = `${SUPABASE_URL}/functions/v1/agent-ingest`;
-  const companyIdPlaceholder = profile?.company_id || "YOUR-COMPANY-UUID";
+  const agentIngestUrl = `${API_URL}/functions/v1/agent-ingest`;
 
   return (
     <AppLayout title="Documentation" subtitle="Setup guides and API reference">
@@ -77,12 +67,6 @@ const DocsPage = () => {
           <TabsTrigger value="packaging" className="gap-2">
             <Package className="h-4 w-4" /> Packaging & Installers
           </TabsTrigger>
-          <TabsTrigger value="config-gen" className="gap-2">
-            <Settings2 className="h-4 w-4" /> Config Generator
-          </TabsTrigger>
-          <TabsTrigger value="chrome-ext" className="gap-2">
-            <Chrome className="h-4 w-4" /> Chrome Extension
-          </TabsTrigger>
         </TabsList>
 
         {/* macOS Agent Installation */}
@@ -96,13 +80,6 @@ const DocsPage = () => {
                 <h2 className="text-base font-semibold text-foreground">macOS Agent Installation</h2>
                 <p className="text-xs text-muted-foreground">Install the monitoring agent on macOS devices</p>
               </div>
-              <Button
-                size="sm"
-                className="ml-auto gap-2"
-                onClick={() => downloadFile("macos-agent.py", macAgentCode, "text/x-python")}
-              >
-                <Download className="h-4 w-4" /> Download macOS Agent
-              </Button>
             </div>
 
             <div className="space-y-4">
@@ -165,9 +142,9 @@ DEVICE_ID="mac-$(ioreg -d2 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUI
 cat > config.json << EOF
 {
   "server_url": "${agentIngestUrl}",
-  "api_key": "Ahmed@1985",
+  "api_key": "msk_<agent key from Admin → API Docs>",
   "device_id": "$DEVICE_ID",
-  "username": "auto",
+  "username": "$(whoami)",
   "screenshot_interval": 300,
   "heartbeat_interval": 60,
   "batch_size": 10,
@@ -277,13 +254,6 @@ launchctl load ~/Library/LaunchAgents/com.monitoring.agent.plist`} />
                 <h2 className="text-base font-semibold text-foreground">Windows Agent Installation</h2>
                 <p className="text-xs text-muted-foreground">Install the monitoring agent on Windows 10/11 devices</p>
               </div>
-              <Button
-                size="sm"
-                className="ml-auto gap-2"
-                onClick={() => downloadFile("windows-agent.py", winAgentCode, "text/x-python")}
-              >
-                <Download className="h-4 w-4" /> Download Windows Agent
-              </Button>
             </div>
 
             <div className="space-y-4">
@@ -319,7 +289,7 @@ launchctl load ~/Library/LaunchAgents/com.monitoring.agent.plist`} />
                   </p>
                   <CodeBlock code={`# Generate a fixed device ID from motherboard serial (recommended)
 $serial = (Get-WmiObject Win32_BaseBoard).SerialNumber
-$DEVICE_ID = "win-$($serial.Substring(0, [Math]::Min(12, $serial.Length)))".ToLower()
+$DEVICE_ID = "win-$($serial.Substring(0, [Math]::Min(12, $serial.Length))).ToLower()"
 Write-Host "Your Device ID: $DEVICE_ID"
 
 # Alternative: use BIOS UUID
@@ -346,16 +316,15 @@ cd C:\\MonitoringAgent
 
 # Generate device ID
 $serial = (Get-WmiObject Win32_BaseBoard).SerialNumber
-$DEVICE_ID = "win-$($serial.Substring(0, [Math]::Min(12, $serial.Length)))".ToLower()
+$DEVICE_ID = "win-$($serial.Substring(0, [Math]::Min(12, $serial.Length))).ToLower()"
 
 # Create config.json
 @"
 {
   "server_url": "${agentIngestUrl}",
-  "api_key": "Ahmed@1985",
+  "api_key": "msk_<agent key from Admin → API Docs>",
   "device_id": "$DEVICE_ID",
   "username": "$($env:USERNAME)",
-  "company_id": "${companyIdPlaceholder}",
   "screenshot_interval": 300,
   "heartbeat_interval": 60,
   "batch_size": 10,
@@ -381,7 +350,7 @@ Write-Host "Config created with device_id: $DEVICE_ID"`} />
                     Before installing the full agent, <strong>verify the server URL and API key work</strong> by running this in PowerShell:
                   </p>
                   <CodeBlock code={`# Quick connectivity test — should print "success":true
-Invoke-RestMethod -Uri "${agentIngestUrl}" -Method POST -ContentType "application/json" -Headers @{"x-api-key"="Ahmed@1985"} -Body (@{
+Invoke-RestMethod -Uri "${agentIngestUrl}" -Method POST -ContentType "application/json" -Headers @{"x-api-key"="msk_<agent key from Admin → API Docs>"} -Body (@{
   device_id   = "$($env:COMPUTERNAME)"
   username    = "$($env:USERNAME)"
   os          = "Windows"
@@ -1236,281 +1205,9 @@ echo "MonitoringAgent uninstalled."`} />
             </div>
           </div>
         </TabsContent>
-
-        {/* Chrome Extension */}
-        <TabsContent value="chrome-ext" className="space-y-6">
-          <div className="glass-card rounded-xl p-6 space-y-6">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10">
-                <Upload className="h-5 w-5 text-primary" />
-              </div>
-              <div>
-                <h2 className="text-xl font-semibold">Upload Monitor — Chrome Extension</h2>
-                <p className="text-sm text-muted-foreground">Track file uploads across all browser tabs</p>
-              </div>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <h3 className="text-base font-medium mb-2">What it monitors</h3>
-                <ul className="list-disc list-inside space-y-1 text-sm text-muted-foreground">
-                  <li>File picker uploads (<code className="bg-accent px-1 py-0.5 rounded font-mono">&lt;input type="file"&gt;</code>)</li>
-                  <li>Drag-and-drop file uploads</li>
-                  <li>FormData uploads via <code className="bg-accent px-1 py-0.5 rounded font-mono">fetch()</code> and <code className="bg-accent px-1 py-0.5 rounded font-mono">XMLHttpRequest</code></li>
-                </ul>
-              </div>
-
-              <div>
-                <h3 className="text-base font-medium mb-2">Events captured</h3>
-                <ul className="list-disc list-inside space-y-1 text-sm text-muted-foreground">
-                  <li><strong>File name</strong> — the original file name</li>
-                  <li><strong>Destination URL</strong> — where the file was uploaded to</li>
-                  <li><strong>File size & type</strong></li>
-                  <li><strong>Timestamp</strong></li>
-                </ul>
-              </div>
-
-              <div>
-                <h3 className="text-base font-medium mb-2">Download & Install</h3>
-                <Button
-                  className="gap-2"
-                  onClick={() => {
-                    fetch(`/monisys-extension.zip?v=${Date.now()}`)
-                      .then((res) => {
-                        if (!res.ok) throw new Error(`Download failed: ${res.status}`);
-                        return res.blob();
-                      })
-                      .then((blob) => {
-                        const a = document.createElement("a");
-                        a.href = URL.createObjectURL(blob);
-                        a.download = "monisys-extension.zip";
-                        a.click();
-                        URL.revokeObjectURL(a.href);
-                        toast.success("Extension downloaded");
-                      })
-                      .catch((err) => toast.error(err.message));
-                  }}
-                >
-                  <Download className="h-4 w-4" /> Download Extension (.zip)
-                </Button>
-              </div>
-
-              <div>
-                <h3 className="text-base font-medium mb-2">Installation Steps</h3>
-                <ol className="list-decimal list-inside space-y-2 text-sm text-muted-foreground">
-                  <li>Unzip the downloaded file</li>
-                  <li>Open <code className="bg-accent px-1 py-0.5 rounded font-mono">chrome://extensions</code> in Chrome (or Edge, Brave, Arc)</li>
-                  <li>Enable <strong>Developer mode</strong> (toggle in top-right)</li>
-                  <li>Click <strong>Load unpacked</strong> and select the unzipped folder</li>
-                  <li>Click the extension icon and configure:
-                    <ul className="list-disc list-inside ml-4 mt-1 space-y-1">
-                      <li><strong>Ingest URL</strong>: <code className="bg-accent px-1 py-0.5 rounded font-mono">{agentIngestUrl}</code></li>
-                      <li><strong>API Key</strong>: Your agent API key</li>
-                      <li><strong>Device ID</strong>: Same device ID used by your desktop agent</li>
-                      <li><strong>Username</strong>: The monitored user's name</li>
-                    </ul>
-                  </li>
-                </ol>
-              </div>
-
-              <div className="bg-accent/30 border border-border rounded-lg p-4 text-sm space-y-2">
-                <p className="font-medium">💡 How it works</p>
-                <p className="text-muted-foreground">
-                  The extension runs a content script on every page that intercepts file input changes,
-                  drag-and-drop events, and FormData submissions. Events are queued locally and flushed
-                  to your backend every 60 seconds via the same agent-ingest API. Upload events appear
-                  in File Activity → <strong>Uploaded</strong> tab with the destination URL shown.
-                </p>
-              </div>
-
-              <div className="bg-accent/30 border border-border rounded-lg p-4 text-sm space-y-2">
-                <p className="font-medium">🔒 Privacy & Security</p>
-                <p className="text-muted-foreground">
-                  The extension only captures file metadata (name, size, type) and the destination URL.
-                  It does <strong>not</strong> read file contents, browsing history, or page content.
-                  All data is sent directly to your own backend — no third-party servers involved.
-                  Works on all Chromium browsers: Chrome, Edge, Brave, Arc, Opera.
-                </p>
-              </div>
-            </div>
-          </div>
-        </TabsContent>
-        <TabsContent value="config-gen" className="space-y-6">
-          <ConfigGenerator agentIngestUrl={agentIngestUrl} />
-        </TabsContent>
       </Tabs>
     </AppLayout>
   );
 };
-
-// ─── Config Generator Component ───
-function ConfigGenerator({ agentIngestUrl }: { agentIngestUrl: string }) {
-  const { profile } = useAuth();
-  const [deviceId, setDeviceId] = useState("");
-  const [companyId, setCompanyId] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [username, setUsername] = useState("auto");
-  const [screenshotInterval, setScreenshotInterval] = useState("300");
-  const [heartbeatInterval, setHeartbeatInterval] = useState("60");
-  const [batchSize, setBatchSize] = useState("10");
-  const [monitorFiles, setMonitorFiles] = useState(true);
-  const [monitorUsb, setMonitorUsb] = useState(true);
-  const [monitorScreenshots, setMonitorScreenshots] = useState(true);
-  const [screenshotQuality, setScreenshotQuality] = useState("60");
-
-  // Auto-fill company_id from the logged-in user's profile
-  useEffect(() => {
-    if (profile?.company_id && !companyId) {
-      setCompanyId(profile.company_id);
-    }
-  }, [profile?.company_id]);
-
-  const buildConfig = () => {
-    const config: Record<string, unknown> = {
-      server_url: agentIngestUrl,
-      api_key: apiKey || "YOUR_API_KEY",
-      device_id: deviceId || "YOUR_DEVICE_ID",
-      username: username || "auto",
-      screenshot_interval: parseInt(screenshotInterval) || 300,
-      heartbeat_interval: parseInt(heartbeatInterval) || 60,
-      batch_size: parseInt(batchSize) || 10,
-      monitor_files: monitorFiles,
-      monitor_usb: monitorUsb,
-      monitor_screenshots: monitorScreenshots,
-      screenshot_quality: parseInt(screenshotQuality) || 60,
-    };
-    if (companyId.trim()) config.company_id = companyId.trim();
-    return JSON.stringify(config, null, 2);
-  };
-
-  const configPreview = buildConfig();
-
-  return (
-    <div className="glass-card rounded-xl p-6 space-y-6">
-      <div className="flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10">
-          <Settings2 className="h-5 w-5 text-primary" />
-        </div>
-        <div>
-          <h2 className="text-base font-semibold text-foreground">Config Generator</h2>
-          <p className="text-xs text-muted-foreground">Fill in the fields and download a ready-to-use config.json</p>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Form */}
-        <div className="space-y-4">
-          <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
-            <Key className="h-4 w-4 text-primary" /> Required Fields
-          </h3>
-
-          <div className="space-y-2">
-            <Label htmlFor="cfg-device-id" className="text-xs">Device ID <span className="text-destructive">*</span></Label>
-            <Input id="cfg-device-id" placeholder="e.g. win-abc123def456" value={deviceId} onChange={e => setDeviceId(e.target.value)} className="h-9 text-sm" />
-            <p className="text-[11px] text-muted-foreground">Unique identifier for this device. See the agent install guide for how to generate one.</p>
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="cfg-api-key" className="text-xs">API Key <span className="text-destructive">*</span></Label>
-            <Input id="cfg-api-key" placeholder="Your agent API key" value={apiKey} onChange={e => setApiKey(e.target.value)} className="h-9 text-sm" />
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="cfg-company-id" className="text-xs">Company ID {profile?.company_id ? <span className="text-success">(auto-filled)</span> : <span className="text-muted-foreground">(optional)</span>}</Label>
-            <Input id="cfg-company-id" placeholder="UUID — auto-detected if omitted" value={companyId} onChange={e => setCompanyId(e.target.value)} className="h-9 text-sm" />
-            <p className="text-[11px] text-muted-foreground">Auto-populated from your account. Leave blank to auto-associate with the first matching company.</p>
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="cfg-username" className="text-xs">Username</Label>
-            <Input id="cfg-username" placeholder="auto" value={username} onChange={e => setUsername(e.target.value)} className="h-9 text-sm" />
-            <p className="text-[11px] text-muted-foreground">Set to "auto" to detect the logged-in OS user automatically.</p>
-          </div>
-
-          <h3 className="text-sm font-semibold text-foreground flex items-center gap-2 pt-2">
-            <Cpu className="h-4 w-4 text-primary" /> Monitoring Options
-          </h3>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-2">
-              <Label htmlFor="cfg-hb" className="text-xs">Heartbeat Interval (s)</Label>
-              <Input id="cfg-hb" type="number" min="10" value={heartbeatInterval} onChange={e => setHeartbeatInterval(e.target.value)} className="h-9 text-sm" />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="cfg-ss" className="text-xs">Screenshot Interval (s)</Label>
-              <Input id="cfg-ss" type="number" min="30" value={screenshotInterval} onChange={e => setScreenshotInterval(e.target.value)} className="h-9 text-sm" />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="cfg-batch" className="text-xs">Batch Size</Label>
-              <Input id="cfg-batch" type="number" min="1" value={batchSize} onChange={e => setBatchSize(e.target.value)} className="h-9 text-sm" />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="cfg-sq" className="text-xs">Screenshot Quality</Label>
-              <Input id="cfg-sq" type="number" min="10" max="100" value={screenshotQuality} onChange={e => setScreenshotQuality(e.target.value)} className="h-9 text-sm" />
-            </div>
-          </div>
-
-          <div className="space-y-3 pt-1">
-            <div className="flex items-center justify-between rounded-lg border border-border/50 p-3">
-              <div>
-                <p className="text-sm font-medium">File Monitoring</p>
-                <p className="text-[11px] text-muted-foreground">Track file create, modify, delete, rename events</p>
-              </div>
-              <Switch checked={monitorFiles} onCheckedChange={setMonitorFiles} />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-border/50 p-3">
-              <div>
-                <p className="text-sm font-medium">USB Monitoring</p>
-                <p className="text-[11px] text-muted-foreground">Detect USB device connections and file transfers</p>
-              </div>
-              <Switch checked={monitorUsb} onCheckedChange={setMonitorUsb} />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-border/50 p-3">
-              <div>
-                <p className="text-sm font-medium">Screenshots</p>
-                <p className="text-[11px] text-muted-foreground">Periodic screen captures</p>
-              </div>
-              <Switch checked={monitorScreenshots} onCheckedChange={setMonitorScreenshots} />
-            </div>
-          </div>
-        </div>
-
-        {/* Preview + Download */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
-              <FileText className="h-4 w-4 text-primary" /> Preview
-            </h3>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" className="gap-1.5 text-xs h-8" onClick={() => copyCode(configPreview)}>
-                <Copy className="h-3 w-3" /> Copy
-              </Button>
-              <Button size="sm" className="gap-1.5 text-xs h-8" onClick={() => {
-                if (!deviceId.trim()) { toast.error("Device ID is required"); return; }
-                if (!apiKey.trim()) { toast.error("API Key is required"); return; }
-                downloadFile("config.json", configPreview, "application/json");
-              }}>
-                <Download className="h-3 w-3" /> Download config.json
-              </Button>
-            </div>
-          </div>
-          <pre className="glass-card rounded-lg p-4 overflow-auto text-sm font-mono text-foreground max-h-[520px] border border-border/50">
-            <code>{configPreview}</code>
-          </pre>
-          <div className="rounded-lg border border-border/50 bg-primary/5 p-3 space-y-1">
-            <p className="text-xs font-medium text-foreground">📋 Quick Setup</p>
-            <ol className="text-[11px] text-muted-foreground space-y-0.5 list-decimal list-inside">
-              <li>Fill in your <strong>Device ID</strong> and <strong>API Key</strong> above</li>
-              <li>Adjust monitoring options as needed</li>
-              <li>Click <strong>Download config.json</strong></li>
-              <li>Place the file in the same directory as your agent script</li>
-              <li>Start the agent: <code className="bg-accent px-1 py-0.5 rounded font-mono">python3 agent.py</code></li>
-            </ol>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 export default DocsPage;

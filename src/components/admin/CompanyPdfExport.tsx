@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { resolveScreenshotUrl } from "@/lib/runtime-config";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -8,6 +7,13 @@ import { toast } from "sonner";
 import { FileDown, Loader2 } from "lucide-react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { isDeviceOnline } from "@/lib/deviceStatus";
+
+/** jspdf-autotable sets `lastAutoTable` on the doc; it is not in jsPDF's typings. */
+function tableEndY(doc: jsPDF, fallback: number): number {
+  const finalY = (doc as jsPDF & { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY;
+  return typeof finalY === "number" ? finalY : fallback;
+}
 
 interface CompanyPdfExportProps {
   company: { id: string; name: string; logo_url?: string | null; created_at: string };
@@ -68,27 +74,31 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
         await Promise.all([
           selected.has("devices")
             ? supabase.from("devices").select("*").eq("company_id", company.id).order("last_seen", { ascending: false })
-            : Promise.resolve({ data: [] }),
+            : Promise.resolve({ data: [], error: null }),
           selected.has("sessions")
             ? supabase.from("sessions").select("*").eq("company_id", company.id).order("login_time", { ascending: false }).limit(200)
-            : Promise.resolve({ data: [] }),
+            : Promise.resolve({ data: [], error: null }),
           selected.has("events")
             ? supabase.from("events").select("*").eq("company_id", company.id).order("ts", { ascending: false }).limit(500)
-            : Promise.resolve({ data: [] }),
+            : Promise.resolve({ data: [], error: null }),
           selected.has("alerts")
             ? supabase.from("alerts").select("*").eq("company_id", company.id).order("ts", { ascending: false })
-            : Promise.resolve({ data: [] }),
+            : Promise.resolve({ data: [], error: null }),
           selected.has("usb")
             ? supabase.from("usb_events").select("*").eq("company_id", company.id).order("ts", { ascending: false }).limit(200)
-            : Promise.resolve({ data: [] }),
+            : Promise.resolve({ data: [], error: null }),
           selected.has("screenshots")
             ? supabase.from("screenshots").select("*").eq("company_id", company.id).order("ts", { ascending: false }).limit(50)
-            : Promise.resolve({ data: [] }),
+            : Promise.resolve({ data: [], error: null }),
           selected.has("users")
             ? supabase.from("profiles").select("*").eq("company_id", company.id).order("username")
-            : Promise.resolve({ data: [] }),
+            : Promise.resolve({ data: [], error: null }),
         ]);
 
+      // A failed query must fail the export, not produce a report with silently missing data.
+      const failed = [devicesRes, sessionsRes, eventsRes, alertsRes, usbRes, screenshotsRes, profilesRes]
+        .map((r) => ("error" in r ? r.error : null)).find((e) => e);
+      if (failed) throw new Error(failed.message);
       const devices = devicesRes.data ?? [];
       const sessions = sessionsRes.data ?? [];
       const events = eventsRes.data ?? [];
@@ -113,7 +123,7 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
       const drawHeader = () => {
         let logoX = margin;
         if (appLogo) {
-          try { doc.addImage(appLogo, "PNG", logoX, y, 12, 12); } catch {}
+          try { doc.addImage(appLogo, "PNG", logoX, y, 12, 12); } catch (err) { console.warn("PDF: app logo not embedded", err); }
           logoX += 14;
         }
         doc.setFontSize(9);
@@ -125,7 +135,7 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
         // Company logo + name on right
         let rightX = pageW - margin;
         if (companyLogo) {
-          try { doc.addImage(companyLogo, "PNG", rightX - 12, y, 12, 12); } catch {}
+          try { doc.addImage(companyLogo, "PNG", rightX - 12, y, 12, 12); } catch (err) { console.warn("PDF: company logo not embedded", err); }
           rightX -= 14;
         }
         doc.setFontSize(11);
@@ -150,7 +160,7 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
       y += 8;
 
       const summaryItems = [
-        `Devices: ${devices.length} (${devices.filter((d) => d.status === "online").length} online)`,
+        `Devices: ${devices.length} (${devices.filter((d) => isDeviceOnline(d)).length} online)`,
         `Active Sessions: ${sessions.filter((s) => s.status === "active").length}`,
         `Events: ${events.length}`,
         `Alerts: ${alerts.length} (${alerts.filter((a) => !a.resolved).length} unresolved)`,
@@ -196,7 +206,7 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
           styles: { fontSize: 7, cellPadding: 1.5 },
           headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 7 },
         });
-        y = (doc as any).lastAutoTable.finalY + 8;
+        y = tableEndY(doc, y) + 8;
       }
 
       // Sessions
@@ -217,7 +227,7 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
           styles: { fontSize: 7, cellPadding: 1.5 },
           headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 7 },
         });
-        y = (doc as any).lastAutoTable.finalY + 8;
+        y = tableEndY(doc, y) + 8;
       }
 
       // Events
@@ -236,7 +246,7 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
           styles: { fontSize: 7, cellPadding: 1.5 },
           headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 7 },
         });
-        y = (doc as any).lastAutoTable.finalY + 8;
+        y = tableEndY(doc, y) + 8;
       }
 
       // Alerts
@@ -257,7 +267,7 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
           styles: { fontSize: 7, cellPadding: 1.5 },
           headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 7 },
         });
-        y = (doc as any).lastAutoTable.finalY + 8;
+        y = tableEndY(doc, y) + 8;
       }
 
       // USB
@@ -278,7 +288,7 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
           styles: { fontSize: 7, cellPadding: 1.5 },
           headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 7 },
         });
-        y = (doc as any).lastAutoTable.finalY + 8;
+        y = tableEndY(doc, y) + 8;
       }
 
       // Screenshots summary
@@ -288,19 +298,16 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
           startY: y,
           margin: { left: margin, right: margin },
           head: [["Device", "Username", "Timestamp", "URL"]],
-          body: screenshots.map((s) => {
-            const url = resolveScreenshotUrl(s.image_url) || "";
-            return [
-              s.device_id,
-              s.username || "—",
-              new Date(s.ts * 1000).toLocaleString(),
-              url.length > 50 ? url.slice(0, 47) + "..." : url,
-            ];
-          }),
+          body: screenshots.map((s) => [
+            s.device_id,
+            s.username || "—",
+            new Date(s.ts * 1000).toLocaleString(),
+            s.image_url.length > 50 ? s.image_url.slice(0, 47) + "..." : s.image_url,
+          ]),
           styles: { fontSize: 7, cellPadding: 1.5 },
           headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 7 },
         });
-        y = (doc as any).lastAutoTable.finalY + 8;
+        y = tableEndY(doc, y) + 8;
       }
 
       // Users
@@ -320,7 +327,7 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
           styles: { fontSize: 7, cellPadding: 1.5 },
           headStyles: { fillColor: [41, 98, 255], textColor: 255, fontSize: 7 },
         });
-        y = (doc as any).lastAutoTable.finalY + 8;
+        y = tableEndY(doc, y) + 8;
       }
 
       // Footer on all pages
@@ -340,9 +347,9 @@ export function CompanyPdfExport({ company }: CompanyPdfExportProps) {
       doc.save(`${company.name.replace(/\s+/g, "_")}_Report_${new Date().toISOString().slice(0, 10)}.pdf`);
       toast.success("PDF generated");
       setOpen(false);
-    } catch (err: any) {
-      console.error(err);
-      toast.error("Failed to generate PDF");
+    } catch (err: unknown) {
+      console.error("PDF generation failed:", err);
+      toast.error(`Failed to generate PDF${err instanceof Error && err.message ? `: ${err.message}` : ""}`);
     } finally {
       setGenerating(false);
     }

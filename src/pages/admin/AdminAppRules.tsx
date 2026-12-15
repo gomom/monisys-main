@@ -1,6 +1,6 @@
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useState } from "react";
-import { Plus, X, Loader2, ShieldAlert } from "lucide-react";
+import { Plus, X, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
@@ -11,20 +11,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 type AppRule = { id: string; app_name: string; category: string };
 
-const CATEGORIES = ["danger", "productive", "neutral", "unproductive"] as const;
-
 const catColors: Record<string, string> = {
-  danger: "bg-destructive/20 text-destructive border-destructive/40",
   productive: "bg-success/10 text-success border-success/20",
   neutral: "bg-muted text-muted-foreground border-border",
   unproductive: "bg-destructive/10 text-destructive border-destructive/20",
-};
-
-const catDescriptions: Record<string, string> = {
-  danger: "Activity from these apps/websites will automatically generate alerts",
-  productive: "Apps classified as productive for scoring",
-  neutral: "Default category for newly detected apps",
-  unproductive: "Apps classified as unproductive for scoring",
 };
 
 function useAppRules() {
@@ -75,12 +65,12 @@ export default function AdminAppRules() {
     qc.invalidateQueries({ queryKey: ["app-rules"] });
   };
 
-  const allRules = Array.isArray(rules) ? rules : [];
+  const allRules = rules ?? [];
 
   return (
-    <AppLayout title="Admin — App & Website Rules" subtitle="Classify applications and websites by productivity category">
+    <AppLayout title="App & Website Rules" subtitle="Classify applications and websites by productivity category">
       <div className="max-w-3xl space-y-4">
-        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Admin Panel</Link>
+        <Link to="/admin" className="text-xs text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1">← Back to Settings</Link>
 
         <div className="flex items-center justify-between">
           <p className="text-xs text-muted-foreground">
@@ -99,9 +89,8 @@ export default function AdminAppRules() {
               <button onClick={() => setShowAdd(false)}><X className="h-4 w-4 text-muted-foreground" /></button>
             </div>
             <div className="flex gap-3">
-              <Input placeholder="App or website (e.g. notion, reddit.com)" value={newName} onChange={e => setNewName(e.target.value)} className="h-9 text-sm bg-muted border-0 flex-1" />
+              <Input placeholder="App name (e.g. notion)" value={newName} onChange={e => setNewName(e.target.value)} className="h-9 text-sm bg-muted border-0 flex-1" />
               <select value={newCategory} onChange={e => setNewCategory(e.target.value)} className="h-9 px-3 text-sm rounded-lg bg-muted border-0 text-foreground">
-                <option value="danger">🚨 Danger</option>
                 <option value="productive">Productive</option>
                 <option value="neutral">Neutral</option>
                 <option value="unproductive">Unproductive</option>
@@ -114,29 +103,26 @@ export default function AdminAppRules() {
         {isLoading ? (
           <div className="flex justify-center py-12"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
         ) : (
-          CATEGORIES.map(cat => {
+          (["productive", "neutral", "unproductive"] as const).map(cat => {
             const catRules = allRules.filter(r => r.category === cat);
-            const isDanger = cat === "danger";
             return (
-              <div key={cat} className={`bg-card border rounded-xl overflow-hidden shadow-card ${isDanger ? "border-destructive/40" : "border-border"}`}>
-                <div className={`px-4 py-3 border-b flex items-center gap-3 ${isDanger ? "border-destructive/30 bg-destructive/5" : "border-border"}`}>
-                  {isDanger && <ShieldAlert className="h-4 w-4 text-destructive" />}
+              <div key={cat} className="bg-card border border-border rounded-xl overflow-hidden shadow-card">
+                <div className="px-4 py-3 border-b border-border flex items-center gap-3">
                   <span className={`text-[11px] px-2.5 py-1 rounded-full font-semibold capitalize border ${catColors[cat]}`}>{cat}</span>
                   <span className="text-xs text-muted-foreground">{catRules.length} apps</span>
-                  <span className="text-[10px] text-muted-foreground/70 ml-auto hidden sm:block">{catDescriptions[cat]}</span>
                 </div>
                 <div className="p-3 flex flex-wrap gap-2">
                   {catRules.length === 0 ? (
                     <p className="text-xs text-muted-foreground py-2">No apps in this category</p>
                   ) : (
                     catRules.map(rule => (
-                      <div key={rule.id} className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 group ${isDanger ? "bg-destructive/10" : "bg-muted"}`}>
+                      <div key={rule.id} className="flex items-center gap-1.5 bg-muted rounded-lg px-2.5 py-1.5 group">
                         <span className="text-xs font-medium text-foreground">{rule.app_name}</span>
                         <div className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                          {CATEGORIES.filter(c => c !== cat).map(c => (
+                          {(["productive", "neutral", "unproductive"] as const).filter(c => c !== cat).map(c => (
                             <button key={c} onClick={() => updateCategory(rule.id, c)} title={`Move to ${c}`}
                               className={`text-[9px] px-1 py-0.5 rounded font-medium ${catColors[c]}`}>
-                              {c === "danger" ? "🚨" : c.slice(0, 1).toUpperCase()}
+                              {c.slice(0, 1).toUpperCase()}
                             </button>
                           ))}
                           <button onClick={() => remove(rule.id)} className="text-destructive hover:text-destructive ml-1">

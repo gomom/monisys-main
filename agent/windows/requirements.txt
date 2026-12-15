@@ -1,6 +1,0 @@
-requests
-psutil
-Pillow
-watchdog
-pywin32
-wmi

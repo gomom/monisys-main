@@ -43,6 +43,13 @@
     --info: 217 91% 60%;
     --info-foreground: 0 0% 100%;
 
+    /* Activity ratings (charts, bars, chips). They differ in lightness, not only hue, so they stay
+       distinguishable for colour-blind viewers: dark green, slate, orange, light grey. */
+    --rating-productive: 162 72% 27%;
+    --rating-neutral: 216 24% 65%;
+    --rating-unproductive: 26 85% 59%;
+    --rating-undefined: 214 14% 85%;
+
     --sidebar-background: 222 47% 11%;
     --sidebar-foreground: 213 31% 91%;
     --sidebar-primary: 217 91% 60%;
@@ -104,6 +111,11 @@
     --sidebar-muted: 215 20% 45%;
 
     --gradient-card: linear-gradient(135deg, hsl(222 47% 8%), hsl(222 47% 11%));
+
+    --rating-productive: 160 58% 42%;
+    --rating-neutral: 216 22% 58%;
+    --rating-unproductive: 26 85% 58%;
+    --rating-undefined: 215 14% 34%;
   }
 }
 

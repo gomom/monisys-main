@@ -1,0 +1,52 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "monisys-dev",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "VITE_CACHE_DIR=.vite-cache",
+        "node_modules/.bin/vite",
+        "--configLoader",
+        "runner",
+        "--port",
+        "5173",
+        "--strictPort"
+      ],
+      "port": 5173
+    },
+    {
+      "name": "monisys-dev-storage-mock",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "VITE_CACHE_DIR=.vite-cache",
+        "VITE_STORAGE_MONITORING_MOCK=true",
+        "node_modules/.bin/vite",
+        "--configLoader",
+        "runner",
+        "--port",
+        "5175",
+        "--strictPort"
+      ],
+      "port": 5175
+    },
+    {
+      "name": "monisys-d4301e53",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /home/gomgom/Downloads/monisys-d4301e53-main && exec node_modules/.bin/vite --port 5174 --strictPort"
+      ],
+      "port": 5174
+    },
+    {
+      "name": "monisys-d4301e53-backend",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /home/gomgom/Downloads/monisys-d4301e53-main/backend && set -a && . ./.env && set +a && export FRONTEND_URL=http://localhost:5174 && exec node_modules/.bin/tsx watch src/server.ts"
+      ],
+      "port": 5000
+    }
+  ]
+}
