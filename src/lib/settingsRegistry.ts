@@ -47,15 +47,19 @@ export const SETTINGS_CARDS: SettingsCard[] = [
 /** All settings changes, filterable, with Undo (Settings Phase 4). */
 export const HISTORY_PAGE: SettingsPage = { path: "/admin/settings-history", label: "Change history" };
 
-/** Pages outside the ten cards, still reachable from the Settings home footer. */
-export const PLATFORM_PAGES: SettingsPage[] = [
-  { path: "/admin/companies", label: "Companies" },
-  { path: "/admin/licenses", label: "License" },
+/** Pages outside the task cards: shown as their own section of cards, without a status line. */
+export interface AdminCard extends SettingsPage { id: "history" | "companies" | "license" | "api" | "system"; description: string; platformOnly?: boolean }
+export const ADMIN_CARDS: AdminCard[] = [
+  { ...HISTORY_PAGE, id: "history", description: "Every settings change: who, what, when and why, with Undo for simple settings." },
+  { path: "/admin/companies", label: "Companies", id: "companies", platformOnly: true, description: "Every company on this server, each with its own users, devices and subscription." },
+  { path: "/admin/licenses", label: "License", id: "license", description: "Plan, devices, seats and license keys." },
+  { path: "/admin/api-docs", label: "Agent API reference", id: "api", description: "The REST endpoint desktop agents use to submit activity, with authentication and request examples." },
+  { path: "/admin/system", label: "System overview", id: "system", description: "Platform features, architecture and documentation." },
 ];
-export const DEVELOPER_PAGES: SettingsPage[] = [
-  { path: "/admin/api-docs", label: "Agent API reference" },
-  { path: "/admin/system", label: "System overview" },
-];
+/** Fails closed: a platform-only card stays hidden until the account is known to be a platform administrator. */
+export const visibleAdminCards = (isPlatformAdmin: boolean | undefined): AdminCard[] =>
+  ADMIN_CARDS.filter((c) => !c.platformOnly || isPlatformAdmin === true);
+
 /** Retired from the hub; route kept for old links. */
 export const LEGACY_PAGES: SettingsPage[] = [
   { path: "/admin/shifts", label: "Shift management (legacy)" },
