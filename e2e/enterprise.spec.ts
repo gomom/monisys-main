@@ -10,7 +10,7 @@ const FINANCE = "30000000-0000-4000-8000-000000000001";
 const id = (prefix: string, n: number) => `${prefix}0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-interface Options { roles?: string[]; failAlerts?: boolean; failAudit?: boolean; plan?: string; empty?: boolean }
+interface Options { roles?: string[]; failAlerts?: boolean; failResolve?: boolean; failAudit?: boolean; plan?: string; empty?: boolean }
 
 function dashboard(from: string, to: string, empty: boolean) {
   const kpi = (f: number) => ({ active: 360_000 * f, idle: 60_000 * f, productive: 216_000 * f, neutral: 90_000 * f, unproductive: 36_000 * f, undefined: 18_000 * f, ai: 18_000 * f, people: 4 });
@@ -38,7 +38,7 @@ function dashboard(from: string, to: string, empty: boolean) {
 }
 
 /** Signs in through the real form; every API call is answered here and nothing leaves the browser. */
-async function open(page: Page, path: string, { roles = ["admin"], failAlerts, failAudit, plan = "enterprise", empty = false }: Options = {}) {
+async function open(page: Page, path: string, { roles = ["admin"], failAlerts, failResolve, failAudit, plan = "enterprise", empty = false }: Options = {}) {
   const alerts = ["low", "critical", "medium", "high", "high"].map((severity, i) => ({
     id: id("5", i + 1), company_id: COMPANY, created_at: new Date().toISOString(), device_id: `TEST-PC-${i + 1}`, message: `Test ${severity} alert ${i + 1}`,
     resolved: i === 4, severity, ts: nowSec() - i * 3600, type: "usb", username: `user${i + 1}`,
@@ -55,7 +55,7 @@ async function open(page: Page, path: string, { roles = ["admin"], failAlerts, f
     get_my_license: () => [{ has_license: true, plan, status: "active", max_seats: 10, used_seats: 1, max_devices: 3, used_devices: 3, expires_at: null, trial_ends_at: null, is_valid: true, is_platform_admin: false }],
     my_profile: () => null,
     dashboard_summary: (b) => dashboard(b._from, b._to, empty),
-    live_status: () => devices.map((d) => ({ status: d.status })),
+    live_status: () => devices.map((d) => ({ device_id: d.device_id, status: d.status, last_seen: d.last_seen })),
     events_report: () => ({ total: 7, previous_total: 5, by_rule: [{ rule_id: "r1", name: "USB storage used", type: "usb", severity: "high", count: 7, previous_count: 5 }] }),
     attendance_counts: () => { const c = { workdays: 20, late: 2, early: 1, absent: 0, with_schedule: 20 }; return { current: c, previous: c }; },
   };
@@ -83,6 +83,7 @@ async function open(page: Page, path: string, { roles = ["admin"], failAlerts, f
       const ids = url.searchParams.get("id")?.match(/[0-9a-f-]{36}/g);
       const rows = alerts.filter((a) => (!resolved || String(a.resolved) === resolved) && (!ids || ids.includes(a.id)));
       if (request.method() === "PATCH") {
+        if (failResolve) return json(route, { message: "update refused" }, 400);
         const next = (request.postDataJSON() as { resolved: boolean }).resolved;
         rows.forEach((a) => { a.resolved = next; calls.patches.push(`${a.device_id}:${next}`); });
       }
@@ -237,4 +238,51 @@ test("fits a phone, with the navigation in a drawer", async ({ page }) => {
   await page.getByRole("dialog").getByRole("link", { name: "Alerts" }).click();
   await expect(page.getByRole("heading", { name: "Alerts", level: 1 })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("silent agents are named above the figures, in both versions", async ({ page }) => {
+  await open(page, "/?ui=enterprise");
+  const notice = page.getByRole("status").filter({ hasText: "1 of 3 agents have not reported for over 24 hours." });
+  await expect(notice).toContainText("TEST-PC-3 (never seen)");
+  for (const path of ["/?ui=current", "/live", "/attendance"]) {
+    await page.goto(path);
+    await expect(page.locator(shell)).toHaveCount(0);
+    await expect(notice).toBeVisible();
+  }
+});
+
+test("the device dialog offers no remote commands", async ({ page }) => {
+  await open(page, "/devices");
+  await page.getByText("TEST-PC-1").first().click();
+  await expect(page.getByRole("dialog").getByRole("tab", { name: "Danger Zone" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Remote Actions" })).toHaveCount(0);
+});
+
+test("current version: a failed resolve is reported, not shown as done", async ({ page }) => {
+  await open(page, "/alerts", { failResolve: true });
+  await page.getByRole("button", { name: "Resolve", exact: true }).first().click();
+  await expect(page.getByText("The alert was not resolved: update refused")).toBeVisible();
+  await expect(page.getByText("Alert resolved")).toHaveCount(0);
+});
+
+test("current version: a failed load does not say there are no alerts", async ({ page }) => {
+  await open(page, "/alerts", { failAlerts: true });
+  await expect(page.getByRole("alert")).toContainText("alerts refused", { timeout: 20_000 });
+  await expect(page.getByText(/No alerts yet/)).toHaveCount(0);
+});
+
+test("current version: Clear all asks first, then resolves every open alert", async ({ page }) => {
+  const calls = await open(page, "/devices");
+  const bell = page.locator("header button").filter({ hasText: "4" });
+  await bell.click();
+  await page.getByRole("button", { name: "Clear all" }).click();
+  const ask = page.getByRole("alertdialog");
+  await expect(ask).toContainText("Resolve all 4 open alerts?");
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  expect(calls.patches).toEqual([]);
+  await bell.click();
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await ask.getByRole("button", { name: "Resolve" }).click();
+  await expect(page.getByText("4 alerts resolved")).toBeVisible();
+  expect(calls.patches).toHaveLength(4);
 });

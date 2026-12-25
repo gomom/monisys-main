@@ -1,14 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
+import { updateAlerts } from "@/lib/updateAlerts";
 
 export type Alert = Tables<"alerts">;
 export type AlertView = "open" | "resolved" | "all";
 
 /** Newest rows loaded per view; the page says so when there are more. */
 export const ALERT_LIMIT = 1000;
-/** Ids travel in the request address, so large selections go in parts. */
-export const ALERT_CHUNK = 100;
 const REFRESH_MS = 60_000;
 
 // Both keys start like the current version's, so a change in either one refreshes the other.
@@ -47,25 +46,6 @@ export function useAlertList(view: AlertView, enabled = true) {
       return data;
     },
   });
-}
-
-export interface AlertUpdate { changed: string[]; requested: number; error: unknown }
-
-/**
- * Resolves or reopens alerts and reports exactly which rows changed: rows somebody else already
- * changed, or that this account may not change, are skipped by the database without an error.
- * Stops at the first failure; what was done before it is still reported.
- */
-export async function updateAlerts(ids: readonly string[], resolved: boolean): Promise<AlertUpdate> {
-  const unique = [...new Set(ids)];
-  const changed: string[] = [];
-  for (let i = 0; i < unique.length; i += ALERT_CHUNK) {
-    const { data, error } = await supabase.from("alerts").update({ resolved })
-      .in("id", unique.slice(i, i + ALERT_CHUNK)).eq("resolved", !resolved).select("id");
-    if (error) return { changed, requested: unique.length, error };
-    changed.push(...data.map((r) => r.id));
-  }
-  return { changed, requested: unique.length, error: null };
 }
 
 export function useUpdateAlerts() {

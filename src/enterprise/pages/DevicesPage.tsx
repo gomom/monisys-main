@@ -28,7 +28,7 @@ export default function DevicesPage() {
   const { roles } = useAuth();
   const devices = useDevices();
   const departments = useDepartments();
-  const { statuses } = useDeviceStatuses();
+  const { statuses, error: statusError } = useDeviceStatuses();
   const { data: license } = useLicense();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<ComputedStatus | "all">("all");
@@ -92,6 +92,7 @@ export default function DevicesPage() {
 
       {limitNotice ? <Banner tone="warning" title="Device limit">{limitNotice}</Banner> : null}
       {departments.error ? <Banner tone="warning" title="Departments could not be loaded">{errorMessage(departments.error)}</Banner> : null}
+      {statusError ? <Banner tone="warning" title="Live activity could not be loaded">Online and offline come from the last check-in; active devices may show as idle. {errorMessage(statusError)}</Banner> : null}
       {devices.error ? (
         <Banner tone="destructive" title={devices.data ? "The list could not be refreshed" : "Devices could not be loaded"}
           action={<Button variant="outline" size="sm" loading={devices.isFetching} onClick={() => void devices.refetch()}>Try again</Button>}>{errorMessage(devices.error)}</Banner>

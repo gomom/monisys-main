@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Loader2, Search } from "lucide-react";
 import { Link } from "react-router-dom";
 import { AppLayout } from "@/components/layout/AppLayout";
+import { SilentAgentsNotice } from "@/components/SilentAgentsNotice";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -10,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
+import { silentAgents } from "@/lib/deviceStatus";
 import { buildDepartmentTree } from "@/lib/org";
 import { formatDuration, formatInZone } from "@/lib/time-zone";
 import { cn } from "@/lib/utils";
@@ -82,6 +84,7 @@ export default function LiveMonitoringPage() {
           </span>
         </div>
 
+        <SilentAgentsNotice silent={silentAgents(rows)} total={rows.length} />
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <Stat label="Online" value={counts.online} />
           <Stat label="Active now" value={counts.active} tone="success" />

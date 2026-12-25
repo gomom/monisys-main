@@ -1,5 +1,5 @@
 import { useDevices } from "@/hooks/useSupabaseData";
-import { useDeviceStatuses, getStatusBadgeClasses, getStatusLabel, type ComputedStatus } from "@/hooks/useDeviceStatus";
+import { computeStatus, useDeviceStatuses, getStatusBadgeClasses, getStatusLabel } from "@/hooks/useDeviceStatus";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 
@@ -9,7 +9,7 @@ export function OnlineUsersWidget() {
 
   const enriched = (devices ?? []).map((d) => ({
     ...d,
-    computedStatus: (statuses[d.device_id]?.status ?? "offline") as ComputedStatus,
+    computedStatus: statuses[d.device_id]?.status ?? computeStatus(null, d.last_seen ? new Date(d.last_seen).getTime() : null, Date.now()),
     lastApp: statuses[d.device_id]?.last_app ?? null,
   }));
 

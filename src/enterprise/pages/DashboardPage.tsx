@@ -4,8 +4,10 @@ import { ChevronLeft, ChevronRight, Download, History, RefreshCw } from "lucide-
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { useLicense } from "@/hooks/useLicense";
+import { useOnlineNow } from "@/hooks/useOnlineNow";
 import { usePeriodState } from "@/hooks/usePeriodState";
 import { type Dashboard, latestActivityDay, lookbackRange, type PeriodRange } from "@/lib/analytics";
+import { describeSilentAgents } from "@/lib/deviceStatus";
 import { downloadText } from "@/lib/export-csv";
 import { isPlanFeatureEnabled } from "@/lib/license-config";
 import { buildDepartmentTree } from "@/lib/org";
@@ -89,6 +91,7 @@ export default function DashboardPage() {
         Ratings come from <Link className="ms-link" to="/admin/productivity-ratings">Productivity Ratings</Link>.
       </p>
 
+      <SilentAgentsBanner dept={scope.dept} />
       {period.error ? <Banner tone="warning" title={period.error} /> : null}
       {period.prefsError ? <Banner tone="warning" title="Company settings could not be loaded">Times are shown in UTC. {errorMessage(period.prefsError)}</Banner> : null}
       {filterError ? <Banner tone="warning" title="Some filters could not be loaded">{errorMessage(filterError)}</Banner> : null}
@@ -104,6 +107,15 @@ export default function DashboardPage() {
         : range && !dash.error ? <Panel><Skeleton rows={8} label="Loading the dashboard" /></Panel> : null}
     </EnterpriseLayout>
   );
+}
+
+/** Live and per department, like "Online now". */
+function SilentAgentsBanner({ dept }: { dept: string }) {
+  const { data, error } = useOnlineNow(dept);
+  if (!data) return error ? <Banner tone="warning" title="Could not check whether all agents are reporting">{errorMessage(error)}</Banner> : null;
+  if (data.silent.length === 0) return null;
+  const { title, detail } = describeSilentAgents(data.silent, data.total);
+  return <Banner tone="warning" title={title}>{detail} <Link className="ms-link" to="/devices">View devices</Link></Banner>;
 }
 
 function DashboardBody({ d, range, scope, deptName }: { d: Dashboard; range: PeriodRange; scope: Scope; deptName: ReadonlyMap<string, string> }) {

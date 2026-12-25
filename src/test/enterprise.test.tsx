@@ -5,7 +5,7 @@ import { buildNav } from "@/enterprise/layout/nav";
 import { chartScale, matchCommands, sortRows } from "@/enterprise/helpers";
 import { ago, errorMessage, isoMs, severityRank } from "@/enterprise/format";
 import { applyUiVersionFromUrl, getUiVersion, setUiVersion, UI_VERSION_KEY, useUiVersion } from "@/enterprise/uiVersion";
-import { ALERT_CHUNK, updateAlerts } from "@/enterprise/data/alerts";
+import { ALERT_CHUNK, updateAlerts } from "@/lib/updateAlerts";
 import { DataTable } from "@/enterprise/components/DataTable";
 import { SeverityTag } from "@/enterprise/components/display";
 

@@ -13,7 +13,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
-  Monitor, Edit2, Save, X, Trash2, Power, RefreshCw,
+  Monitor, Edit2, Save, X, Trash2,
   Shield, Clock, Cpu, Globe, User, HardDrive, Layers, Building2, BarChart3
 } from "lucide-react";
 import { DeviceActivityTimeline } from "./DeviceActivityTimeline";
@@ -49,8 +49,6 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
   const { roles } = useAuth();
   const queryClient = useQueryClient();
   const isAdmin = roles.includes("admin");
-  const isManager = roles.includes("manager");
-  const canManage = isAdmin || isManager;
   const [editing, setEditing] = useState(false);
   const [editUsername, setEditUsername] = useState("");
   const [editCompanyId, setEditCompanyId] = useState<string>("none");
@@ -131,10 +129,6 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
     }
   };
 
-  const handleAction = (action: string) => {
-    toast.info(`Command "${action}" queued for ${device.device_id}. The agent will execute it on next heartbeat.`);
-  };
-
   const uptime = device.last_seen
     ? `${Math.round((Date.now() - new Date(device.last_seen).getTime()) / 60000)} min ago`
     : "Unknown";
@@ -185,11 +179,6 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
             <TabsTrigger value="timeline" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-4 py-2.5 text-xs">
               Timeline
             </TabsTrigger>
-            {canManage && (
-              <TabsTrigger value="actions" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-4 py-2.5 text-xs">
-                Remote Actions
-              </TabsTrigger>
-            )}
             {isAdmin && (
               <TabsTrigger value="danger" className="rounded-none border-b-2 border-transparent data-[state=active]:border-destructive data-[state=active]:bg-transparent px-4 py-2.5 text-xs text-destructive">
                 Danger Zone
@@ -272,20 +261,6 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
             <DeviceActivityTimeline deviceId={device.device_id} hours={24} />
           </TabsContent>
 
-          {canManage && (
-            <TabsContent value="actions" className="p-5 mt-0">
-              <p className="text-xs text-muted-foreground mb-4">
-                Queue remote commands. The agent will pick them up on the next heartbeat cycle.
-              </p>
-              <div className="grid grid-cols-2 gap-3">
-                <ActionButton icon={RefreshCw} label="Restart Agent" description="Restart the monitoring agent" onClick={() => handleAction("restart-agent")} />
-                <ActionButton icon={Monitor} label="Take Screenshot" description="Capture screen immediately" onClick={() => handleAction("screenshot")} />
-                <ActionButton icon={Power} label="Lock Workstation" description="Lock the device screen" onClick={() => handleAction("lock")} />
-                <ActionButton icon={Shield} label="Update Agent" description="Force agent update" onClick={() => handleAction("update-agent")} />
-              </div>
-            </TabsContent>
-          )}
-
           {isAdmin && (
             <TabsContent value="danger" className="p-5 mt-0">
               <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
@@ -333,18 +308,5 @@ function InfoItem({ icon: Icon, label, value, mono }: { icon: React.ElementType;
       </div>
       <p className={cn("text-sm font-medium text-foreground truncate", mono && "font-mono text-xs")}>{value}</p>
     </div>
-  );
-}
-
-function ActionButton({ icon: Icon, label, description, onClick }: { icon: React.ElementType; label: string; description: string; onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className="rounded-lg border border-border bg-card p-3 text-left hover:bg-accent/50 transition-colors group"
-    >
-      <Icon className="h-4 w-4 text-primary mb-2 group-hover:scale-110 transition-transform" />
-      <p className="text-sm font-medium text-foreground">{label}</p>
-      <p className="text-[11px] text-muted-foreground">{description}</p>
-    </button>
   );
 }
