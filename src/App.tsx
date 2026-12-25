@@ -11,6 +11,7 @@ import { useLicense } from "@/hooks/useLicense";
 import { FeatureRoute } from "@/components/license/FeatureRoute";
 import { isPlanFeatureEnabled, type FeatureKey } from "@/lib/license-config";
 import { roleRedirect } from "@/lib/roles";
+import { applyUiVersionFromUrl, useUiVersion } from "@/enterprise/uiVersion";
 import { RouteErrorBoundary } from "@/components/ErrorBoundary";
 import NotFound from "./pages/NotFound";
 
@@ -70,6 +71,14 @@ const AdminAuditLog = lazy(() => import("./pages/admin/AdminAuditLog"));
 const AdminPolicies = lazy(() => import("./pages/admin/AdminPolicies"));
 const PricingPage = lazy(() => import("./pages/PricingPage"));
 const LicenseExpiredPage = lazy(() => import("./pages/LicenseExpiredPage"));
+
+// The enterprise version (src/enterprise), off unless this browser opted in with ?ui=enterprise.
+const EnterpriseDashboardPage = lazy(() => import("./enterprise/pages/DashboardPage"));
+const EnterpriseDevicesPage = lazy(() => import("./enterprise/pages/DevicesPage"));
+const EnterpriseAlertsPage = lazy(() => import("./enterprise/pages/AlertsPage"));
+
+// Before the router starts, so the choice survives a redirect to the sign-in page.
+applyUiVersionFromUrl();
 
 const queryClient = new QueryClient();
 
@@ -137,7 +146,14 @@ function LicensesRoute({ children }: { children: React.ReactNode }) {
 
 function HomeRoute() {
   const { data: license } = useLicense();
-  return license?.isValid && isPlanFeatureEnabled(license.plan, "Productivity Analytics") ? <WorkforcePage /> : <Index />;
+  return license?.isValid && isPlanFeatureEnabled(license.plan, "Productivity Analytics")
+    ? <Versioned current={<WorkforcePage />} enterprise={<EnterpriseDashboardPage />} />
+    : <Index />;
+}
+
+/** The current page, or its enterprise version when switched on. Goes inside the access guards, never around them. */
+function Versioned({ current, enterprise }: { current: React.ReactNode; enterprise: React.ReactNode }) {
+  return <>{useUiVersion() === "enterprise" ? enterprise : current}</>;
 }
 
 function LegacySettingsRedirect() {
@@ -193,7 +209,7 @@ const AppRoutes = () => (
       <Route path="/overview" element={<ProtectedRoute><Index /></ProtectedRoute>} />
       <Route path="/sessions" element={<Gated feature="Sessions"><SessionsPage /></Gated>} />
       <Route path="/users" element={<Gated feature="Users"><UsersPage /></Gated>} />
-      <Route path="/devices" element={<Gated feature="Devices"><DevicesPage /></Gated>} />
+      <Route path="/devices" element={<Gated feature="Devices"><Versioned current={<DevicesPage />} enterprise={<EnterpriseDevicesPage />} /></Gated>} />
       <Route path="/activity" element={<Gated feature="Activity Timeline"><ActivityPage /></Gated>} />
       <Route path="/storage-activity" element={<Gated feature="File Activity"><StorageActivityPage /></Gated>} />
       {/* Configuration is admin-only in the UI and in RLS; monitoring roles read health and events. */}
@@ -202,7 +218,7 @@ const AppRoutes = () => (
       <Route path="/screenshots" element={<Gated feature="Screenshots"><ScreenshotsPage /></Gated>} />
       {/* Retired routes, kept as redirects into the consolidated pages. */}
       <Route path="/app-monitoring" element={<Navigate to="/apps-websites?view=live" replace />} />
-      <Route path="/alerts" element={<Gated feature="Alerts"><AlertsPage /></Gated>} />
+      <Route path="/alerts" element={<Gated feature="Alerts"><Versioned current={<AlertsPage />} enterprise={<EnterpriseAlertsPage />} /></Gated>} />
       <Route path="/productivity" element={<Navigate to="/productivity-analysis?view=breakdown" replace />} />
       <Route path="/workforce" element={<Gated feature="Productivity Analytics"><WorkforcePage /></Gated>} />
       <Route path="/live" element={<Gated feature="Productivity Analytics"><LiveMonitoringPage /></Gated>} />
