@@ -7,10 +7,10 @@ import { applyPrivacyRules, toPrivacyRules } from "../_shared/privacy.ts";
 import { resolveAgentCompany } from "../_shared/agent-auth.ts";
 import { withRequestLog } from "../_shared/log.ts";
 import { serviceLogClient } from "../_shared/log-client.ts";
+import { continuesSession } from "../_shared/session.ts";
 import { activeLogLevel, deviceHealthFrom, parseAgentLogs } from "../_shared/agent-logs.ts";
 
 const TYPE_NORMALIZATION: Record<string, string> = { app: "app_usage", web: "web_activity" };
-const SESSION_DEDUP_MS = 60_000;
 // Dropped while an approved monitoring pause covers the event time. Security events
 // (usb, app_install, heartbeat, session, lock) are kept.
 const PAUSE_DROPPED_TYPES = new Set(["app", "app_usage", "web", "web_activity", "search_query", "file", "screenshot", "clipboard"]);
@@ -297,64 +297,48 @@ Deno.serve(withRequestLog("edge.ingest", async (req, log) => {
     }
     const sessionStatus = p.events.length > 0 && p.events.every((e) => e.type === "idle") ? "idle" : "active";
 
-    const { data: activeSession, error: sessErr } = await db
+    const { data: lastSession, error: sessErr } = await db
       .from("sessions")
-      .select("id")
+      .select("id, status, username, login_time, last_activity")
       .eq("device_id", p.device_id)
       .eq("company_id", companyId)
-      .eq("status", "active")
       .order("login_time", { ascending: false })
       .limit(1)
       .maybeSingle();
     if (sessErr) throw new Error(`session lookup failed: ${sessErr.message}`);
 
-    let sessionToTouch: string | null = activeSession?.id ?? null;
+    const sessionToTouch: string | null = lastSession && continuesSession(lastSession, p.username, Date.now()) ? lastSession.id : null;
 
     if (!sessionToTouch) {
-      const { data: recent, error: recentErr } = await db
+      // The database moves logout_time back to the last activity (trigger end_session_at_last_activity).
+      const { error: closeErr } = await db
         .from("sessions")
-        .select("id, login_time")
+        .update({ status: "logged_out", logout_time: nowIso })
         .eq("device_id", p.device_id)
         .eq("company_id", companyId)
-        .order("login_time", { ascending: false })
+        .in("status", ["active", "idle"]);
+      if (closeErr) errors.push("closing previous sessions failed");
+
+      const { data: profile, error: profErr } = await db
+        .from("profiles")
+        .select("email")
+        .eq("company_id", companyId)
+        .ilike("username", escapeLike(p.username))
         .limit(1)
         .maybeSingle();
-      if (recentErr) throw new Error(`session lookup failed: ${recentErr.message}`);
+      if (profErr) errors.push("profile email lookup failed");
 
-      const recentAge = recent ? Date.now() - new Date(recent.login_time as string).getTime() : Infinity;
-      if (recent && recentAge < SESSION_DEDUP_MS) {
-        sessionToTouch = recent.id as string; // agent crash-loop: reuse instead of creating a new session
-      } else {
-        // The database moves logout_time back to the last activity (trigger end_session_at_last_activity).
-        const { error: closeErr } = await db
-          .from("sessions")
-          .update({ status: "logged_out", logout_time: nowIso })
-          .eq("device_id", p.device_id)
-          .eq("company_id", companyId)
-          .in("status", ["active", "idle"]);
-        if (closeErr) errors.push("closing previous sessions failed");
-
-        const { data: profile, error: profErr } = await db
-          .from("profiles")
-          .select("email")
-          .eq("company_id", companyId)
-          .ilike("username", escapeLike(p.username))
-          .limit(1)
-          .maybeSingle();
-        if (profErr) errors.push("profile email lookup failed");
-
-        const { error: insErr } = await db.from("sessions").insert({
-          device_id: p.device_id,
-          username: p.username,
-          email: profile?.email ?? null,
-          device_name: p.device_id,
-          company_id: companyId,
-          ip_address: p.ip_address,
-          status: sessionStatus,
-          idle_time_seconds: batchIdleSeconds,
-        });
-        if (insErr) errors.push("session insert failed");
-      }
+      const { error: insErr } = await db.from("sessions").insert({
+        device_id: p.device_id,
+        username: p.username,
+        email: profile?.email ?? null,
+        device_name: p.device_id,
+        company_id: companyId,
+        ip_address: p.ip_address,
+        status: sessionStatus,
+        idle_time_seconds: batchIdleSeconds,
+      });
+      if (insErr) errors.push("session insert failed");
     }
 
     if (sessionToTouch) {
