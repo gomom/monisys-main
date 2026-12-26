@@ -1,5 +1,25 @@
 # What is new
 
+## 1.3.0 (2026-12-26)
+
+**Session times are correct.**
+
+- **A session ends at the last activity.** Time a PC was switched off no longer counts, also when a session is ended by hand. The update corrects sessions that were closed before.
+- **Short gaps no longer split a session.** A device that is away for up to 5 minutes continues its session when the same person returns; after a longer gap a new one starts. Sessions split before the update stay as they are.
+
+**New look for Dashboard, Devices and Alerts (optional).** Add `?ui=enterprise` to the console address to turn it on, `?ui=current` to go back. Sortable tables, details beside the list, bulk resolve with Undo, Ctrl K search and dark mode. The current pages stay the default.
+
+**Also changed**
+
+- **New backup and restore commands** in `README.md`: screenshots restored with the old ones did not open. Make a new backup with the new command.
+- **One rule for "online":** a check-in within the last 3 minutes, by the server's clock. Devices silent for over 24 hours are named on Dashboard, Live Monitoring and Time & Attendance.
+- **Alerts** report success only when something changed, and "Clear all" asks first.
+- The Remote Actions tab is gone: its buttons never sent a command.
+- Settings shows Change history, Companies, License, Agent API reference and System overview as cards under Administration.
+- The device edit form keeps what you typed when the list refreshes.
+
+**Updating from 1.2.0:** follow *Update from an older version* in `README.md`. `install.sh` applies the new migration. There is no downgrade: keep the backup.
+
 ## 1.2.0 (2026-12-12)
 
 **System Status → Logs.** One place for errors, warnings and important events from the whole system, for troubleshooting live and after the fact.
@@ -17,6 +37,5 @@
 - New `logship` service: reads the containers' logs (read-only) and sends warnings and errors to System Status. If Docker keeps its data outside `/var/lib/docker`, set `DOCKER_ROOT_DIR` in `.env`.
 - Container logs are now rotated (at most 5 × 10 MB per container) instead of growing without limit.
 - The database now logs statements slower than one second.
-- **New backup and restore commands** in `README.md`: screenshots restored with the old ones did not open. Make a new backup with the new command.
 
 **Updating from 1.1.x:** follow *Update from an older version* in `README.md`. `install.sh` applies the new migrations and adds the new `INFRA_LOG_SECRET` to `.env` by itself. There is no downgrade: keep the backup.
