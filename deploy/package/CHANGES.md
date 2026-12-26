@@ -17,5 +17,6 @@
 - New `logship` service: reads the containers' logs (read-only) and sends warnings and errors to System Status. If Docker keeps its data outside `/var/lib/docker`, set `DOCKER_ROOT_DIR` in `.env`.
 - Container logs are now rotated (at most 5 × 10 MB per container) instead of growing without limit.
 - The database now logs statements slower than one second.
+- **New backup and restore commands** in `README.md`: screenshots restored with the old ones did not open. Make a new backup with the new command.
 
 **Updating from 1.1.x:** follow *Update from an older version* in `README.md`. `install.sh` applies the new migrations and adds the new `INFRA_LOG_SECRET` to `.env` by itself. There is no downgrade: keep the backup.

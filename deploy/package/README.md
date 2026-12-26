@@ -67,11 +67,13 @@ Run in this folder as root (`sudo -s`). MoniSys stops for a moment, so the copy 
 ```bash
 umask 077
 docker compose stop
-for v in db-data db-config storage-data; do docker run --rm -u 0 --entrypoint tar -v monisys_$v:/v:ro monisys/bootstrap:@VERSION@ cz -C /v . > $v.tgz; done
+for v in db-data db-config storage-data; do docker run --rm -u 0 --entrypoint tar -v monisys_$v:/v:ro monisys/logship:@VERSION@ cz --xattrs --xattrs-include='user.*' -C /v . > $v.tgz || echo "BACKUP FAILED: $v"; done
 docker compose up -d
 ```
 
-Keep the three `.tgz` files **and** `.env`, in a private place. On an installation built from source, write `monisys/bootstrap:latest` instead of `:@VERSION@`.
+Keep the three `.tgz` files **and** `.env`, in a private place. On an installation built from source, write `monisys/logship:latest` instead of `:@VERSION@`.
+
+Keep the command as it is: `--xattrs` saves the file details that the storage service needs to open screenshots, and the `tar` in the other images ignores them. Backups made with the command from before December 26, 2026 lack them: the database is complete, but restored screenshots do not open.
 
 ## Update from an older version
 
@@ -84,7 +86,7 @@ Data stays in Docker volumes; new migrations are applied by themselves. **From a
 
 **From a version without infrastructure logs** (before 1.2.0): `install.sh` adds the new `INFRA_LOG_SECRET` to `.env` by itself; nothing to do.
 
-There is no downgrade: to go back, restore the backup with the old version.
+There is no downgrade: to go back, restore the backup with the old version, but with the restore command below, not the one in the old README.
 
 ## Move an installation to this server, or restore a backup
 
@@ -93,7 +95,7 @@ Put the old `.env` and the three `.tgz` files in this folder, on a server **with
 ```bash
 sh install.sh --no-start
 docker compose up --no-start
-for v in db-data db-config storage-data; do docker run --rm -i -u 0 --entrypoint tar -v monisys_$v:/v monisys/bootstrap:@VERSION@ xz -C /v < $v.tgz; done
+for v in db-data db-config storage-data; do docker run --rm -i -u 0 --entrypoint tar -v monisys_$v:/v monisys/logship:@VERSION@ xz --xattrs --xattrs-include='user.*' -C /v < $v.tgz || echo "RESTORE FAILED: $v"; done
 sh install.sh
 ```
 

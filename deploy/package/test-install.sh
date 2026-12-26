@@ -106,6 +106,10 @@ IP2=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}
 up; sleep 5; check "everything returns after a server restart" "$([[ -n "$(login $MAIL "$PW")" ]] && echo yes)$(reg "$K1" pc-1)" yes200
 
 # ---- The README's backup and restore, onto a wiped server
+SRK=$(at "grep ^SERVICE_ROLE_KEY= .env" | cut -d= -f2-)
+shot() { code "$W/storage/v1/object/authenticated/screenshots/$C1/pc-1/restore.jpg" -H "apikey: $SRK" -H "authorization: Bearer $SRK"; }
+printf 'not really a jpeg' > "$T/shot"
+check "a screenshot is stored" "$(code -X POST "$W/storage/v1/object/screenshots/$C1/pc-1/restore.jpg" -H "apikey: $SRK" -H "authorization: Bearer $SRK" -H 'content-type: image/jpeg' --data-binary @"$T/shot")$(shot)" 200200
 at 'docker compose stop' >/dev/null 2>&1
 block() { sed -n "/^## $1/,/^## /p" <(at 'cat README.md') | grep '^for v in'; }
 at "$(block 'Back up')"; check "backup files are written" "$(at 'ls *.tgz | wc -l')" 3
@@ -114,6 +118,7 @@ at 'sh install.sh --no-start' >/dev/null 2>&1
 at 'docker compose up --no-start' >/dev/null 2>&1
 at "$(block 'Move an installation')"; check "restore and start" "$(at 'sh install.sh >/dev/null 2>&1; echo $?')" 0
 up; check "the data is back" "$(sql "select (select string_agg(name, ',' order by name) from companies)||'|'||(select count(*) from devices)")" "Renamed Co,Second Co|3"
+check "the screenshot opens again" "$(shot)$(cmp -s "$T/b" "$T/shot" && echo same)" 200same
 check "sign-in and agents work" "$([[ -n "$(login second@example.com "$P2")" ]] && echo yes)$(reg "$K2" pc-1)" yes200
 echo "package smoke: $pass passed, $fail failed"
 [[ "${KEEP:-}" == 1 ]] && echo "kept: console at $W"

@@ -186,7 +186,14 @@ Caddy obtains and renews Let's Encrypt certificates. If you already have a rever
   ```bash
   docker compose exec -T db pg_dump -U supabase_admin -d postgres -Fc > monisys-$(date +%F).dump
   ```
-  Also back up the volume `monisys_storage-data` (screenshots).
+  Also back up the screenshots. `--xattrs` is required: without it, restored screenshots do not open.
+  ```bash
+  docker run --rm -u 0 --entrypoint tar -v monisys_storage-data:/v:ro monisys/logship:latest cz --xattrs --xattrs-include='user.*' -C /v . > monisys-screenshots-$(date +%F).tgz
+  ```
+  To restore them, into a stopped stack:
+  ```bash
+  docker run --rm -i -u 0 --entrypoint tar -v monisys_storage-data:/v monisys/logship:latest xz --xattrs --xattrs-include='user.*' -C /v < monisys-screenshots-DATE.tgz
+  ```
 - **Reset everything** (deletes all data): `docker compose down -v`.
 - **Changing `JWT_SECRET`:** it signs `ANON_KEY` and `SERVICE_ROLE_KEY`. Clear all three, re-run `generate-secrets.sh`, then restart every service. Everyone is signed out.
 
