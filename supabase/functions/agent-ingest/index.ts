@@ -325,6 +325,7 @@ Deno.serve(withRequestLog("edge.ingest", async (req, log) => {
       if (recent && recentAge < SESSION_DEDUP_MS) {
         sessionToTouch = recent.id as string; // agent crash-loop: reuse instead of creating a new session
       } else {
+        // The database moves logout_time back to the last activity (trigger end_session_at_last_activity).
         const { error: closeErr } = await db
           .from("sessions")
           .update({ status: "logged_out", logout_time: nowIso })
