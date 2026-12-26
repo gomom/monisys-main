@@ -1,3 +1,5 @@
+import { recordServerDate } from "@/lib/serverClock";
+
 /**
  * The API base URL the console talks to.
  *
@@ -61,6 +63,7 @@ export function fetchWithTimeout(
     }
     return baseFetch(input, { ...init, signal: controller.signal })
       .then((res) => {
+        recordServerDate(res.headers.get("date"), started, Date.now());
         if (res.status >= 500) notify({ status: res.status, error: null, correlationId: res.headers.get("x-correlation-id") });
         return res;
       }, (e: unknown) => {

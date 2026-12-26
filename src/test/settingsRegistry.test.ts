@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  cardStatus, CARD_GROUPS, LEGACY_PAGES, SETTING_ENTRIES, SETTINGS_CARDS, settingsContext, settingsOverviewSchema, searchSettings, setupChecklist,
+  cardStatus, CARD_GROUPS, LEGACY_PAGES, SETTING_ENTRIES, SETTINGS_CARDS, settingsContext, settingsOverviewSchema, searchSettings, setupChecklist, visibleAdminCards,
   type SettingsOverview,
 } from "@/lib/settingsRegistry";
 
@@ -41,6 +41,17 @@ describe("settings cards", () => {
       expect(settingsContext(e.path)?.card.id, e.label).toBe(e.card);
     }
     expect(searchSettings("undo")[0]?.path).toBe(HISTORY_PAGE.path);
+  });
+});
+
+describe("administration cards", () => {
+  it("shows Companies only to a known platform administrator", () => {
+    expect(visibleAdminCards(true).map((c) => c.label)).toEqual(["Change history", "Companies", "License", "Agent API reference", "System overview"]);
+    for (const v of [false, undefined]) expect(visibleAdminCards(v).map((c) => c.id)).toEqual(["history", "license", "api", "system"]);
+  });
+  it("does not repeat a page of a task card", () => {
+    const paths = SETTINGS_CARDS.flatMap((c) => c.pages.map((p) => p.path));
+    for (const c of visibleAdminCards(true)) expect(paths).not.toContain(c.path);
   });
 });
 

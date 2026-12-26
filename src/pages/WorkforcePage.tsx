@@ -9,6 +9,7 @@ import {
   AiPanel, AttendancePanel, CategoriesPanel, NeedsAttention, RankingsPanel, TopEventsPanel, UsagePanel,
 } from "@/components/analytics/dashboardSections";
 import { useOnlineNow } from "@/hooks/useOnlineNow";
+import { DepartmentSilentAgents } from "@/components/SilentAgentsNotice";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
@@ -133,6 +134,7 @@ export default function WorkforcePage() {
           <Link to="/admin/productivity-ratings" className="underline">Productivity Ratings</Link>.
         </p>
 
+        <DepartmentSilentAgents dept={dept} />
         {range.error ? <p className="text-sm text-destructive">{range.error}</p> : null}
         {prefs.error ? <p className="text-sm text-destructive">Company settings unavailable: {errMsg(prefs.error)}</p> : null}
         {dashQ.error ? (

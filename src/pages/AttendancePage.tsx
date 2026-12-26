@@ -4,6 +4,7 @@ import { Check, Download, Loader2, Plus, Trash2, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { AppLayout } from "@/components/layout/AppLayout";
+import { DepartmentSilentAgents } from "@/components/SilentAgentsNotice";
 import { KpiCard, Panel, PeriodPicker } from "@/components/analytics/widgets";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -107,6 +108,7 @@ export default function AttendancePage() {
           Days and times in each employee's time zone (company: {tz}). Schedules, holidays and tolerances are set in{" "}
           <Link to="/admin/schedules" className="underline">Work Schedules</Link>. A day is late or early only beyond its tolerance; approved offline time counts as presence.
         </p>
+        <DepartmentSilentAgents dept={dept} />
         {range.error ? <p className="text-sm text-destructive">{range.error}</p> : null}
         {attQ.error ? <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">{errMsg(attQ.error)}</div> : null}
 

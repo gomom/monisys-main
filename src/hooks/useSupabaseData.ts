@@ -5,6 +5,7 @@ import { isDeviceOnline } from "@/lib/deviceStatus";
 export function useDevices() {
   return useQuery({
     queryKey: ["devices"],
+    refetchInterval: 60_000, // "online" is judged from last_seen, so old rows would count as offline
     queryFn: async () => {
       const { data, error } = await supabase
         .from("devices")

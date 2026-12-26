@@ -1,7 +1,7 @@
+import { useState } from "react";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "./AppSidebar";
 import { SettingsNav } from "./SettingsNav";
-import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Bell, Search, LogOut, AlertTriangle, Info, ShieldAlert } from "lucide-react";
@@ -23,6 +23,10 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useNavigate } from "react-router-dom";
 import { cn } from "@/lib/utils";
+import { describeAlertUpdate, updateAlerts } from "@/lib/updateAlerts";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -32,19 +36,29 @@ interface AppLayoutProps {
 
 export function AppLayout({ children, title, subtitle }: AppLayoutProps) {
   const { user, profile, signOut } = useAuth();
-  const { data: alerts } = useAlerts(false);
+  const { data: alerts, error: alertsError } = useAlerts(false);
+  // The ids at the time of asking: alerts that arrive while the question is open stay open.
+  const [clearing, setClearing] = useState<string[] | null>(null);
+  const [saving, setSaving] = useState(false);
   const alertCount = alerts?.length ?? 0;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const initials = (profile?.username ?? user?.email ?? "?").slice(0, 2).toUpperCase();
 
   const clearAllAlerts = async () => {
-    const ids = (alerts ?? []).filter(a => !a.resolved).map(a => a.id);
-    if (ids.length === 0) return;
-    await supabase.from("alerts").update({ resolved: true }).in("id", ids);
-    queryClient.invalidateQueries({ queryKey: ["alerts"] });
-    queryClient.invalidateQueries({ queryKey: ["alerts-page"] });
-    toast.success(`${ids.length} alert(s) resolved`);
+    if (!clearing?.length || saving) return;
+    setSaving(true);
+    try {
+      const { kind, text } = describeAlertUpdate(await updateAlerts(clearing, true), true);
+      toast[kind](text);
+    } catch (e) {
+      toast.error(`Alerts were not resolved: ${e instanceof Error ? e.message : "Something went wrong"}`);
+    } finally {
+      setSaving(false);
+      setClearing(null);
+      void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+      void queryClient.invalidateQueries({ queryKey: ["alerts-page"] });
+    }
   };
 
   const severityIcon = (s: string) => {
@@ -89,7 +103,7 @@ export function AppLayout({ children, title, subtitle }: AppLayoutProps) {
                   </div>
                   <ScrollArea className="max-h-72">
                     {alertCount === 0 ? (
-                      <div className="p-6 text-center text-sm text-muted-foreground">No active alerts</div>
+                      <div className="p-6 text-center text-sm text-muted-foreground">{alerts ? "No active alerts" : alertsError ? "Alerts could not be loaded" : "Loading…"}</div>
                     ) : (
                       <div className="divide-y divide-border">
                         {(alerts ?? []).slice(0, 10).map((alert) => (
@@ -124,7 +138,7 @@ export function AppLayout({ children, title, subtitle }: AppLayoutProps) {
                         View all alerts
                       </button>
                       <button
-                        onClick={clearAllAlerts}
+                        onClick={() => setClearing((alerts ?? []).map((a) => a.id))}
                         className="flex-1 text-xs text-center text-muted-foreground hover:text-destructive hover:underline py-1"
                       >
                         Clear all
@@ -153,6 +167,18 @@ export function AppLayout({ children, title, subtitle }: AppLayoutProps) {
           <main className="flex-1 p-6 overflow-auto"><SettingsNav />{children}</main>
         </div>
       </div>
+      <AlertDialog open={clearing !== null} onOpenChange={(open) => { if (!open && !saving) setClearing(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Resolve {clearing?.length === 1 ? "1 alert" : `all ${clearing?.length ?? 0} open alerts`}?</AlertDialogTitle>
+            <AlertDialogDescription>They move to Resolved for everyone in your company, including alerts not shown in this list.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={saving}>Cancel</AlertDialogCancel>
+            <AlertDialogAction disabled={saving} onClick={(e) => { e.preventDefault(); void clearAllAlerts(); }}>Resolve</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SidebarProvider>
   );
 }

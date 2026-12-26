@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { ONLINE_WINDOW_MS } from "@/lib/deviceStatus";
+import { serverNow } from "@/lib/serverClock";
 
 export type ComputedStatus = "active" | "idle" | "offline";
 
@@ -12,20 +14,19 @@ export interface DeviceStatusInfo {
 }
 
 const ACTIVE_THRESHOLD_MS = 2 * 60 * 1000;   // 2 minutes
-const OFFLINE_THRESHOLD_MS = 5 * 60 * 1000;   // 5 minutes
 const REFRESH_INTERVAL_MS = 12 * 1000;         // 12 seconds
 
+/**
+ * Offline follows the shared rule (lib/deviceStatus.ts): no check-in for 3 minutes, by the server's
+ * clock. Event times come from the device's own clock, so they only tell active from idle.
+ */
 export function computeStatus(
   lastActivityTs: number | null,
-  lastHeartbeatTs: number | null,
+  lastSeenTs: number | null,
   now: number
 ): ComputedStatus {
-  const lastSeen = Math.max(lastActivityTs ?? 0, lastHeartbeatTs ?? 0);
-  if (lastSeen === 0) return "offline";
-  
-  const sinceLastSeen = now - lastSeen;
-  if (sinceLastSeen > OFFLINE_THRESHOLD_MS) return "offline";
-  
+  if (!lastSeenTs || now - lastSeenTs > ONLINE_WINDOW_MS) return "offline";
+
   const sinceActivity = lastActivityTs ? now - lastActivityTs : Infinity;
   if (sinceActivity <= ACTIVE_THRESHOLD_MS) return "active";
   
@@ -35,39 +36,33 @@ export function computeStatus(
 export function useDeviceStatuses() {
   const [statuses, setStatuses] = useState<Record<string, DeviceStatusInfo>>({});
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
   const mountedRef = useRef(true);
 
   const fetchStatuses = useCallback(async () => {
     try {
-      const now = Date.now();
-      const fiveMinAgo = Math.floor((now - OFFLINE_THRESHOLD_MS) / 1000);
+      const windowStart = Math.floor((serverNow() - ONLINE_WINDOW_MS) / 1000);
 
-      // Fetch latest activity event per device and latest heartbeat per device
-      const [activityRes, heartbeatRes, devicesRes] = await Promise.all([
+      const [activityRes, devicesRes] = await Promise.all([
         supabase
           .from("events")
           .select("device_id, ts, type, data")
           .in("type", ["app_usage", "file", "web_activity", "screenshot", "idle_end"])
-          .gte("ts", fiveMinAgo)
+          .gte("ts", windowStart)
           .order("ts", { ascending: false })
           .limit(500),
-        supabase
-          .from("events")
-          .select("device_id, ts")
-          .eq("type", "heartbeat")
-          .gte("ts", fiveMinAgo)
-          .order("ts", { ascending: false })
-          .limit(200),
         supabase
           .from("devices")
           .select("device_id, last_seen"),
       ]);
 
+      if (activityRes.error) throw activityRes.error;
+      if (devicesRes.error) throw devicesRes.error;
       const activityEvents = activityRes.data ?? [];
-      const heartbeats = heartbeatRes.data ?? [];
       const devices = devicesRes.data ?? [];
+      const now = serverNow(); // after the answers, which also set the server time
 
-      // Build maps: latest activity and heartbeat per device
+      // Latest activity per device
       const latestActivity: Record<string, { ts: number; app: string | null }> = {};
       for (const evt of activityEvents) {
         if (!latestActivity[evt.device_id]) {
@@ -79,48 +74,33 @@ export function useDeviceStatuses() {
         }
       }
 
-      const latestHeartbeat: Record<string, number> = {};
-      for (const hb of heartbeats) {
-        if (!latestHeartbeat[hb.device_id]) {
-          latestHeartbeat[hb.device_id] = hb.ts;
-        }
-      }
-
-      // Compute status for all known devices
-      const allDeviceIds = new Set<string>();
-      devices.forEach((d) => allDeviceIds.add(d.device_id));
-      Object.keys(latestActivity).forEach((id) => allDeviceIds.add(id));
-      Object.keys(latestHeartbeat).forEach((id) => allDeviceIds.add(id));
-
       const result: Record<string, DeviceStatusInfo> = {};
-      for (const deviceId of allDeviceIds) {
-        const actTs = latestActivity[deviceId]?.ts ? latestActivity[deviceId].ts * 1000 : null;
-        const hbTs = latestHeartbeat[deviceId] ? latestHeartbeat[deviceId] * 1000 : null;
-        
-        // Also consider device.last_seen
-        const deviceRow = devices.find((d) => d.device_id === deviceId);
-        const deviceLastSeen = deviceRow?.last_seen ? new Date(deviceRow.last_seen).getTime() : null;
-        const effectiveHb = Math.max(hbTs ?? 0, deviceLastSeen ?? 0) || null;
-
-        const status = computeStatus(actTs, effectiveHb, now);
-        const lastSeen = Math.max(actTs ?? 0, effectiveHb ?? 0);
-
-        result[deviceId] = {
-          device_id: deviceId,
-          status,
-          last_seen: lastSeen ? new Date(lastSeen).toISOString() : null,
+      for (const { device_id, last_seen } of devices) {
+        const activity = latestActivity[device_id];
+        const actTs = activity ? activity.ts * 1000 : null;
+        const seenTs = last_seen ? new Date(last_seen).getTime() || null : null;
+        result[device_id] = {
+          device_id,
+          status: computeStatus(actTs, seenTs, now),
+          last_seen: seenTs ? new Date(seenTs).toISOString() : null,
           last_activity: actTs ? new Date(actTs).toISOString() : null,
-          last_app: latestActivity[deviceId]?.app || null,
+          last_app: activity?.app || null,
         };
       }
 
       if (mountedRef.current) {
         setStatuses(result);
+        setError(null);
         setLoading(false);
       }
     } catch (err) {
       console.error("Failed to fetch device statuses:", err);
-      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current) {
+        // Old statuses would keep saying "active"; pages fall back to the last check-in they know.
+        setStatuses({});
+        setError(err);
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -148,7 +128,7 @@ export function useDeviceStatuses() {
     };
   }, [fetchStatuses]);
 
-  return { statuses, loading, refetch: fetchStatuses };
+  return { statuses, loading, error, refetch: fetchStatuses };
 }
 
 export function getStatusColor(status: ComputedStatus) {

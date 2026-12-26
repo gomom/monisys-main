@@ -5,6 +5,7 @@ import { useState } from "react";
 import { AlertTriangle, Bell, Check, Clock, Info, X, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import { describeAlertUpdate, updateAlerts } from "@/lib/updateAlerts";
 
 const severityConfig: Record<string, { color: string; bg: string; border: string; icon: React.ElementType }> = {
   critical: { color: "text-destructive", bg: "bg-destructive/10", border: "border-destructive/30", icon: AlertTriangle },
@@ -20,9 +21,10 @@ const statusStyles: Record<string, string> = {
 
 const AlertsPage = () => {
   const [statusFilter, setStatusFilter] = useState("all");
+  const [busyId, setBusyId] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
-  const { data: alerts, isLoading } = useQuery({
+  const { data: alerts, isLoading, error, refetch } = useQuery({
     queryKey: ["alerts-page"],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -47,10 +49,18 @@ const AlertsPage = () => {
   });
 
   const updateStatus = async (id: string, resolved: boolean) => {
-    await supabase.from("alerts").update({ resolved }).eq("id", id);
-    queryClient.invalidateQueries({ queryKey: ["alerts-page"] });
-    queryClient.invalidateQueries({ queryKey: ["alerts"] });
-    toast.success(resolved ? "Alert resolved" : "Alert reopened");
+    if (busyId) return;
+    setBusyId(id);
+    try {
+      const { kind, text } = describeAlertUpdate(await updateAlerts([id], resolved), resolved);
+      toast[kind](text);
+    } catch (e) {
+      toast.error(`The alert was not changed: ${e instanceof Error ? e.message : "Something went wrong"}`);
+    } finally {
+      setBusyId(null);
+      void queryClient.invalidateQueries({ queryKey: ["alerts-page"] });
+      void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+    }
   };
 
   return (
@@ -59,15 +69,15 @@ const AlertsPage = () => {
         {/* Stats */}
         <div className="grid grid-cols-3 gap-3">
           <div className="bg-card border border-destructive/20 rounded-xl p-3 shadow-card">
-            <p className="text-2xl font-bold text-destructive">{counts.active}</p>
+            <p className="text-2xl font-bold text-destructive">{alerts ? counts.active : "—"}</p>
             <p className="text-xs text-muted-foreground">Active alerts</p>
           </div>
           <div className="bg-card border border-success/20 rounded-xl p-3 shadow-card">
-            <p className="text-2xl font-bold text-success">{counts.resolved}</p>
+            <p className="text-2xl font-bold text-success">{alerts ? counts.resolved : "—"}</p>
             <p className="text-xs text-muted-foreground">Resolved</p>
           </div>
           <div className="bg-card border border-border rounded-xl p-3 shadow-card">
-            <p className="text-2xl font-bold text-foreground">{allAlerts.length}</p>
+            <p className="text-2xl font-bold text-foreground">{alerts ? allAlerts.length : "—"}</p>
             <p className="text-xs text-muted-foreground">Total</p>
           </div>
         </div>
@@ -93,8 +103,15 @@ const AlertsPage = () => {
           ))}
         </div>
 
+        {error ? (
+          <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+            <span>{alerts ? "Alerts could not be refreshed" : "Alerts could not be loaded"}: {error.message}</span>
+            <Button variant="outline" size="sm" onClick={() => void refetch()}>Try again</Button>
+          </div>
+        ) : null}
+
         {/* Alert list */}
-        {isLoading ? (
+        {error && !alerts ? null : isLoading ? (
           <div className="flex justify-center p-12">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
@@ -149,7 +166,8 @@ const AlertsPage = () => {
                           variant="outline"
                           size="sm"
                           className="h-7 text-[11px] border-border gap-1"
-                          onClick={() => updateStatus(alert.id, true)}
+                          disabled={busyId !== null}
+                          onClick={() => void updateStatus(alert.id, true)}
                         >
                           <Check className="h-3 w-3" /> Resolve
                         </Button>

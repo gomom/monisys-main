@@ -1,9 +1,11 @@
-import { useState, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useDevices } from "@/hooks/useSupabaseData";
 import { useLicense } from "@/hooks/useLicense";
 import { deviceLimitNotice } from "@/lib/license-config";
-import { useDeviceStatuses, getStatusBadgeClasses, getStatusLabel, type ComputedStatus } from "@/hooks/useDeviceStatus";
+import { computeStatus, useDeviceStatuses, getStatusBadgeClasses, getStatusLabel, type ComputedStatus } from "@/hooks/useDeviceStatus";
+import { LiveActivityError } from "@/components/LiveActivityError";
+import { serverNow } from "@/lib/serverClock";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,11 +23,12 @@ import type { Tables } from "@/integrations/supabase/types";
 
 type ViewMode = "grid" | "table";
 type StatusFilter = "all" | "online" | "offline";
+const STATUS_ORDER: Record<ComputedStatus, number> = { active: 0, idle: 1, offline: 2 };
 type SortField = "device_id" | "username" | "last_seen" | "status";
 
 const DevicesPage = () => {
   const { data: devices, isLoading } = useDevices();
-  const { statuses: deviceStatuses } = useDeviceStatuses();
+  const { statuses: deviceStatuses, error: statusError } = useDeviceStatuses();
   const { data: license } = useLicense();
   const limitNotice = license ? deviceLimitNotice(license.usedDevices, license.maxDevices) : null;
   const [search, setSearch] = useState("");
@@ -51,6 +54,9 @@ const DevicesPage = () => {
     return map;
   }, [departments]);
 
+  const statusOf = useCallback((d: Tables<"devices">): ComputedStatus =>
+    deviceStatuses[d.device_id]?.status ?? computeStatus(null, d.last_seen ? new Date(d.last_seen).getTime() : null, serverNow()), [deviceStatuses]);
+
   const filteredDevices = useMemo(() => {
     let list: Tables<"devices">[] = devices ?? [];
     if (search) {
@@ -64,7 +70,7 @@ const DevicesPage = () => {
       );
     }
     if (statusFilter !== "all") {
-      list = list.filter((d) => d.status === statusFilter);
+      list = list.filter((d) => (statusOf(d) !== "offline") === (statusFilter === "online"));
     }
     if (deptFilter !== "all") {
       if (deptFilter === "unassigned") {
@@ -78,19 +84,19 @@ const DevicesPage = () => {
         return new Date(b.last_seen ?? 0).getTime() - new Date(a.last_seen ?? 0).getTime();
       }
       if (sortField === "status") {
-        return a.status === "online" ? -1 : 1;
+        return STATUS_ORDER[statusOf(a)] - STATUS_ORDER[statusOf(b)];
       }
       const aVal = (a[sortField] ?? "").toLowerCase();
       const bVal = (b[sortField] ?? "").toLowerCase();
       return aVal.localeCompare(bVal);
     });
     return list;
-  }, [devices, search, statusFilter, deptFilter, sortField]);
+  }, [devices, search, statusFilter, deptFilter, sortField, statusOf]);
 
   // Use computed statuses for counts
-  const activeCount = Object.values(deviceStatuses).filter((s) => s.status === "active").length;
-  const idleCount = Object.values(deviceStatuses).filter((s) => s.status === "idle").length;
-  const offlineCount = Object.values(deviceStatuses).filter((s) => s.status === "offline").length;
+  const activeCount = (devices ?? []).filter((d) => statusOf(d) === "active").length;
+  const idleCount = (devices ?? []).filter((d) => statusOf(d) === "idle").length;
+  const offlineCount = (devices ?? []).filter((d) => statusOf(d) === "offline").length;
 
   const openDevice = (device: Tables<"devices">) => {
     setSelectedDevice(device);
@@ -104,6 +110,7 @@ const DevicesPage = () => {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> <span>{limitNotice}</span>
         </div>
       )}
+      <LiveActivityError error={statusError}>Online and offline come from the last check-in; active devices may show as idle.</LiveActivityError>
       {/* Stats bar */}
       <div className="flex flex-wrap gap-3 mb-5">
         <div className="glass-card rounded-lg px-4 py-2.5 flex items-center gap-2">
@@ -214,13 +221,13 @@ const DevicesPage = () => {
                     <TooltipTrigger asChild>
                       <Badge
                         variant="outline"
-                        className={cn("text-xs border", getStatusBadgeClasses((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus))}
+                        className={cn("text-xs border", getStatusBadgeClasses(statusOf(device)))}
                       >
                         <span className={cn("inline-block h-1.5 w-1.5 rounded-full mr-1.5",
-                          (deviceStatuses[device.device_id]?.status ?? "offline") === "active" ? "bg-emerald-500" :
-                          (deviceStatuses[device.device_id]?.status ?? "offline") === "idle" ? "bg-amber-500" : "bg-muted-foreground"
+                          statusOf(device) === "active" ? "bg-emerald-500" :
+                          statusOf(device) === "idle" ? "bg-amber-500" : "bg-muted-foreground"
                         )} />
-                        {getStatusLabel((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus)}
+                        {getStatusLabel(statusOf(device))}
                       </Badge>
                     </TooltipTrigger>
                     <TooltipContent side="top" className="text-xs space-y-1">
@@ -288,13 +295,13 @@ const DevicesPage = () => {
                     <td className="p-3">
                       <Badge
                         variant="outline"
-                        className={cn("text-xs border", getStatusBadgeClasses((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus))}
+                        className={cn("text-xs border", getStatusBadgeClasses(statusOf(device)))}
                       >
                         <span className={cn("inline-block h-1.5 w-1.5 rounded-full mr-1.5",
-                          (deviceStatuses[device.device_id]?.status ?? "offline") === "active" ? "bg-emerald-500" :
-                          (deviceStatuses[device.device_id]?.status ?? "offline") === "idle" ? "bg-amber-500" : "bg-muted-foreground"
+                          statusOf(device) === "active" ? "bg-emerald-500" :
+                          statusOf(device) === "idle" ? "bg-amber-500" : "bg-muted-foreground"
                         )} />
-                        {getStatusLabel((deviceStatuses[device.device_id]?.status ?? "offline") as ComputedStatus)}
+                        {getStatusLabel(statusOf(device))}
                       </Badge>
                     </td>
                     <td className="p-3 text-xs text-muted-foreground hidden md:table-cell">
