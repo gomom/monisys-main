@@ -1,7 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, type UseMutationResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
-import { updateAlerts } from "@/lib/updateAlerts";
+import { type AlertUpdate, updateAlerts } from "@/lib/updateAlerts";
+import { errorMessage, plural } from "../format";
 
 export type Alert = Tables<"alerts">;
 export type AlertView = "open" | "resolved" | "all";
@@ -48,13 +50,30 @@ export function useAlertList(view: AlertView, enabled = true) {
   });
 }
 
+interface AlertChange { ids: readonly string[]; resolved: boolean; undoable?: boolean }
+
+/**
+ * Resolves or reopens alerts and tells the user what happened. The messages belong to the mutation,
+ * not to a mutate() call: those callbacks are skipped once the page is left, and Undo outlives it.
+ */
 export function useUpdateAlerts() {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ ids, resolved }: { ids: readonly string[]; resolved: boolean }) => updateAlerts(ids, resolved),
+  const mutation: UseMutationResult<AlertUpdate, Error, AlertChange> = useMutation({
+    mutationFn: ({ ids, resolved }: AlertChange) => updateAlerts(ids, resolved),
+    onSuccess: ({ changed, requested, error }, { resolved, undoable = true }) => {
+      const verb = resolved ? "resolved" : "reopened";
+      const undo = undoable && changed.length
+        ? { action: { label: "Undo", onClick: () => mutation.mutate({ ids: changed, resolved: !resolved, undoable: false }) } } : {};
+      if (error) toast.error(`${changed.length} of ${requested} ${verb}: ${errorMessage(error)}`, undo);
+      else if (changed.length === 0) toast.warning(`Nothing was ${verb}. Someone may have changed ${requested === 1 ? "it" : "them"} already.`);
+      else if (changed.length < requested) toast.warning(`${changed.length} of ${requested} ${verb}. The others had already changed.`, undo);
+      else toast.success(`${plural(changed.length, "alert")} ${verb}`, undo);
+    },
+    onError: (e, { resolved }) => toast.error(`Alerts were not ${resolved ? "resolved" : "reopened"}: ${errorMessage(e)}`),
     onSettled: () => Promise.all([
       queryClient.invalidateQueries({ queryKey: [LIST_KEY] }),
       queryClient.invalidateQueries({ queryKey: [COUNT_KEY] }),
     ]),
   });
+  return mutation;
 }

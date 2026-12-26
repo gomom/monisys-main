@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { Check, CircleCheck, RotateCcw } from "lucide-react";
-import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Button, SearchInput, Segmented, Select } from "../components/controls";
@@ -62,20 +61,14 @@ export default function AlertsPage() {
   const refilter = (apply: () => void) => { apply(); setSelected(new Set()); };
   const clearFilters = () => refilter(() => { setSeverity(ALL); setSearch(""); });
 
-  const change = (ids: string[], resolved: boolean, undoable = true) => {
+  const change = (ids: string[], resolved: boolean) => {
     if (ids.length === 0 || update.isPending) return;
-    const verb = resolved ? "resolved" : "reopened";
+    // Only this page's own state here; the messages are in useUpdateAlerts.
     update.mutate({ ids, resolved }, {
-      onSuccess: ({ changed, requested, error }) => {
-        const undo = undoable && changed.length ? { action: { label: "Undo", onClick: () => change(changed, !resolved, false) } } : {};
-        if (error) toast.error(`${changed.length} of ${requested} ${verb}: ${errorMessage(error)}`, undo);
-        else if (changed.length === 0) toast.warning(`Nothing was ${verb}. Someone may have changed ${requested === 1 ? "it" : "them"} already.`);
-        else if (changed.length < requested) toast.warning(`${changed.length} of ${requested} ${verb}. The others had already changed.`, undo);
-        else toast.success(`${plural(changed.length, "alert")} ${verb}`, undo);
+      onSuccess: ({ changed }) => {
         setSelected(new Set());
         if (resolved && view === "open" && openId && changed.includes(openId)) setOpenId(null);
       },
-      onError: (e) => toast.error(`Alerts were not ${verb}: ${errorMessage(e)}`),
     });
   };
 

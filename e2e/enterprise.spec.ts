@@ -10,7 +10,7 @@ const FINANCE = "30000000-0000-4000-8000-000000000001";
 const id = (prefix: string, n: number) => `${prefix}0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-interface Options { roles?: string[]; failAlerts?: boolean; failResolve?: boolean; failAudit?: boolean; plan?: string; empty?: boolean }
+interface Options { roles?: string[]; failAlerts?: boolean; failResolve?: boolean; failAudit?: boolean; plan?: string; empty?: boolean; failEvents?: boolean; failReopen?: boolean }
 
 function dashboard(from: string, to: string, empty: boolean) {
   const kpi = (f: number) => ({ active: 360_000 * f, idle: 60_000 * f, productive: 216_000 * f, neutral: 90_000 * f, unproductive: 36_000 * f, undefined: 18_000 * f, ai: 18_000 * f, people: 4 });
@@ -38,7 +38,7 @@ function dashboard(from: string, to: string, empty: boolean) {
 }
 
 /** Signs in through the real form; every API call is answered here and nothing leaves the browser. */
-async function open(page: Page, path: string, { roles = ["admin"], failAlerts, failResolve, failAudit, plan = "enterprise", empty = false }: Options = {}) {
+async function open(page: Page, path: string, { roles = ["admin"], failAlerts, failResolve, failAudit, plan = "enterprise", empty = false, failEvents, failReopen }: Options = {}) {
   const alerts = ["low", "critical", "medium", "high", "high"].map((severity, i) => ({
     id: id("5", i + 1), company_id: COMPANY, created_at: new Date().toISOString(), device_id: `TEST-PC-${i + 1}`, message: `Test ${severity} alert ${i + 1}`,
     resolved: i === 4, severity, ts: nowSec() - i * 3600, type: "usb", username: `user${i + 1}`,
@@ -60,7 +60,7 @@ async function open(page: Page, path: string, { roles = ["admin"], failAlerts, f
     attendance_counts: () => { const c = { workdays: 20, late: 2, early: 1, absent: 0, with_schedule: 20 }; return { current: c, previous: c }; },
   };
   const json = (route: Route, body: unknown, status = 200, headers: Record<string, string> = {}) =>
-    route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*", "access-control-expose-headers": "*", ...headers }, body: JSON.stringify(body) });
+    route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*", "access-control-expose-headers": "*", date: new Date().toUTCString(), ...headers }, body: JSON.stringify(body) });
 
   await page.routeWebSocket(/\/realtime\/v1\//, () => {});
   await page.route(/\/(auth|rest|functions|storage)\/v1\//, async (route) => {
@@ -85,10 +85,12 @@ async function open(page: Page, path: string, { roles = ["admin"], failAlerts, f
       if (request.method() === "PATCH") {
         if (failResolve) return json(route, { message: "update refused" }, 400);
         const next = (request.postDataJSON() as { resolved: boolean }).resolved;
+        if (failReopen && !next) return json(route, { message: "reopen refused" }, 400);
         rows.forEach((a) => { a.resolved = next; calls.patches.push(`${a.device_id}:${next}`); });
       }
       return json(route, request.method() === "HEAD" ? [] : rows, 200, { "content-range": `0-${rows.length}/${rows.length}` });
     }
+    if (table === "events" && failEvents) return json(route, { message: "events refused" }, 400);
     const tables: Record<string, unknown[]> = {
       devices, user_roles: roles.map((role) => ({ role })),
       profiles: [{ username: "tester", email: user.email, department: null, company_id: COMPANY, status: "approved" }],
@@ -285,4 +287,32 @@ test("current version: Clear all asks first, then resolves every open alert", as
   await ask.getByRole("button", { name: "Resolve" }).click();
   await expect(page.getByText("4 alerts resolved")).toBeVisible();
   expect(calls.patches).toHaveLength(4);
+});
+
+test("a failed Undo is reported after leaving the alerts page", async ({ page }) => {
+  await open(page, "/alerts?ui=enterprise", { failReopen: true });
+  await page.getByRole("button", { name: /critical alert/ }).click();
+  await page.getByRole("button", { name: "Resolve alert" }).click();
+  await expect(page.getByText("1 alert resolved")).toBeVisible();
+  await nav(page).getByRole("link", { name: "Devices" }).click();
+  await expect(page.getByRole("heading", { name: "Devices", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText("0 of 1 reopened: reopen refused")).toBeVisible();
+  await expect(page).toHaveURL(/\/devices$/);
+});
+
+test("a wrong clock on this computer does not turn devices offline", async ({ page }) => {
+  await page.addInitScript(() => { const real = Date.now; Date.now = () => real() + 4 * 60_000; });
+  await open(page, "/devices?ui=enterprise");
+  await expect(page.getByRole("button", { name: "Idle 2" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Offline 1" })).toBeVisible();
+});
+
+test("current version: failed live activity is reported, without made-up counts", async ({ page }) => {
+  await open(page, "/sessions", { failEvents: true });
+  const notice = page.getByRole("status").filter({ hasText: "Live activity could not be loaded." });
+  await expect(notice).toContainText("events refused");
+  await expect(page.getByText("—", { exact: true })).toHaveCount(3);
+  await page.goto("/devices");
+  await expect(notice).toBeVisible();
 });

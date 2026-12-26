@@ -23,6 +23,7 @@ import {
   AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger
 } from "@/components/ui/alert-dialog";
 import { deviceStatusLabel, isDeviceOnline } from "@/lib/deviceStatus";
+import { serverNow } from "@/lib/serverClock";
 
 interface Device {
   id: string;
@@ -80,13 +81,17 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
     enabled: editCompanyId !== "none",
   });
 
+  // An edit belongs to one device and one visit: never carry it over to another.
+  useEffect(() => setEditing(false), [device?.id, open]);
+
+  // The list refreshes while the dialog is open: follow it, but never over what is being typed.
   useEffect(() => {
-    if (device) {
+    if (device && !editing) {
       setEditUsername(device.username ?? "");
       setEditCompanyId(device.company_id ?? "none");
       setEditDepartmentId(device.department_id ?? "none");
     }
-  }, [device]);
+  }, [device, editing]);
 
   if (!device) return null;
 
@@ -130,7 +135,7 @@ export function DeviceDetailsDialog({ device, open, onOpenChange }: DeviceDetail
   };
 
   const uptime = device.last_seen
-    ? `${Math.round((Date.now() - new Date(device.last_seen).getTime()) / 60000)} min ago`
+    ? `${Math.round((serverNow() - new Date(device.last_seen).getTime()) / 60000)} min ago`
     : "Unknown";
 
   const currentCompanyName = companies?.find((c) => c.id === device.company_id)?.name ?? "Unassigned";

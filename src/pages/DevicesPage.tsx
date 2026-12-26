@@ -4,6 +4,8 @@ import { useDevices } from "@/hooks/useSupabaseData";
 import { useLicense } from "@/hooks/useLicense";
 import { deviceLimitNotice } from "@/lib/license-config";
 import { computeStatus, useDeviceStatuses, getStatusBadgeClasses, getStatusLabel, type ComputedStatus } from "@/hooks/useDeviceStatus";
+import { LiveActivityError } from "@/components/LiveActivityError";
+import { serverNow } from "@/lib/serverClock";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,7 +28,7 @@ type SortField = "device_id" | "username" | "last_seen" | "status";
 
 const DevicesPage = () => {
   const { data: devices, isLoading } = useDevices();
-  const { statuses: deviceStatuses } = useDeviceStatuses();
+  const { statuses: deviceStatuses, error: statusError } = useDeviceStatuses();
   const { data: license } = useLicense();
   const limitNotice = license ? deviceLimitNotice(license.usedDevices, license.maxDevices) : null;
   const [search, setSearch] = useState("");
@@ -53,7 +55,7 @@ const DevicesPage = () => {
   }, [departments]);
 
   const statusOf = useCallback((d: Tables<"devices">): ComputedStatus =>
-    deviceStatuses[d.device_id]?.status ?? computeStatus(null, d.last_seen ? new Date(d.last_seen).getTime() : null, Date.now()), [deviceStatuses]);
+    deviceStatuses[d.device_id]?.status ?? computeStatus(null, d.last_seen ? new Date(d.last_seen).getTime() : null, serverNow()), [deviceStatuses]);
 
   const filteredDevices = useMemo(() => {
     let list: Tables<"devices">[] = devices ?? [];
@@ -108,6 +110,7 @@ const DevicesPage = () => {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> <span>{limitNotice}</span>
         </div>
       )}
+      <LiveActivityError error={statusError}>Online and offline come from the last check-in; active devices may show as idle.</LiveActivityError>
       {/* Stats bar */}
       <div className="flex flex-wrap gap-3 mb-5">
         <div className="glass-card rounded-lg px-4 py-2.5 flex items-center gap-2">

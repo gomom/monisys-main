@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { ONLINE_WINDOW_MS } from "@/lib/deviceStatus";
+import { serverNow } from "@/lib/serverClock";
 
 export type ComputedStatus = "active" | "idle" | "offline";
 
@@ -40,8 +41,7 @@ export function useDeviceStatuses() {
 
   const fetchStatuses = useCallback(async () => {
     try {
-      const now = Date.now();
-      const windowStart = Math.floor((now - ONLINE_WINDOW_MS) / 1000);
+      const windowStart = Math.floor((serverNow() - ONLINE_WINDOW_MS) / 1000);
 
       const [activityRes, devicesRes] = await Promise.all([
         supabase
@@ -60,6 +60,7 @@ export function useDeviceStatuses() {
       if (devicesRes.error) throw devicesRes.error;
       const activityEvents = activityRes.data ?? [];
       const devices = devicesRes.data ?? [];
+      const now = serverNow(); // after the answers, which also set the server time
 
       // Latest activity per device
       const latestActivity: Record<string, { ts: number; app: string | null }> = {};

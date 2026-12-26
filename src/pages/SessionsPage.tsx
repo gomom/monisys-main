@@ -1,4 +1,5 @@
 import { AppLayout } from "@/components/layout/AppLayout";
+import { LiveActivityError } from "@/components/LiveActivityError";
 import { supabase } from "@/integrations/supabase/client";
 import { EvidenceImage } from "@/components/evidence/EvidenceImage";
 import { useAuth } from "@/hooks/useAuth";
@@ -567,7 +568,8 @@ const SessionsPage = () => {
   const [showDeleteDupes, setShowDeleteDupes] = useState(false);
 
   const { data: sessions, isLoading } = useSessions(statusFilter);
-  const { statuses: deviceStatuses } = useDeviceStatuses();
+  const { statuses: deviceStatuses, loading: liveLoading, error: liveError } = useDeviceStatuses();
+  const liveKnown = !liveLoading && !liveError;
   const qc = useQueryClient();
 
   // Count 0-second duplicate sessions
@@ -690,14 +692,15 @@ const SessionsPage = () => {
 
   return (
     <AppLayout title="Sessions" subtitle="User session monitoring & device activity">
+      <LiveActivityError error={liveError}>Live counts and badges are missing until it loads.</LiveActivityError>
       {/* Live Status Summary */}
       <div className="grid grid-cols-3 md:grid-cols-6 gap-4 mb-6">
         <StatMini label="Total Sessions" value={stats.total} icon={<Activity className="h-4 w-4" />} />
         <StatMini label="Session Active" value={stats.active} icon={<Monitor className="h-4 w-4" />} className="text-emerald-600 dark:text-emerald-400" />
         <StatMini label="Session Idle" value={stats.idle} icon={<Clock className="h-4 w-4" />} className="text-amber-600 dark:text-amber-400" />
-        <StatMini label="🟢 Live Active" value={liveStatusCounts.active} icon={<Activity className="h-4 w-4" />} className="text-emerald-600 dark:text-emerald-400" />
-        <StatMini label="🟠 Live Idle" value={liveStatusCounts.idle} icon={<Clock className="h-4 w-4" />} className="text-amber-600 dark:text-amber-400" />
-        <StatMini label="⚫ Live Offline" value={liveStatusCounts.offline} icon={<XCircle className="h-4 w-4" />} className="text-muted-foreground" />
+        <StatMini label="🟢 Live Active" value={liveKnown ? liveStatusCounts.active : "—"} icon={<Activity className="h-4 w-4" />} className="text-emerald-600 dark:text-emerald-400" />
+        <StatMini label="🟠 Live Idle" value={liveKnown ? liveStatusCounts.idle : "—"} icon={<Clock className="h-4 w-4" />} className="text-amber-600 dark:text-amber-400" />
+        <StatMini label="⚫ Live Offline" value={liveKnown ? liveStatusCounts.offline : "—"} icon={<XCircle className="h-4 w-4" />} className="text-muted-foreground" />
       </div>
 
       {/* Filters */}
@@ -897,7 +900,7 @@ const SessionsPage = () => {
   );
 };
 
-function StatMini({ label, value, icon, className }: { label: string; value: number; icon: React.ReactNode; className?: string }) {
+function StatMini({ label, value, icon, className }: { label: string; value: number | string; icon: React.ReactNode; className?: string }) {
   return (
     <div className="glass-card rounded-xl p-4">
       <div className="flex items-center gap-2 text-muted-foreground mb-1">

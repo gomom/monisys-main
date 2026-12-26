@@ -8,6 +8,7 @@ import { useDevices } from "@/hooks/useSupabaseData";
 import type { Tables } from "@/integrations/supabase/types";
 import { deviceLimitNotice } from "@/lib/license-config";
 import { buildDepartmentTree } from "@/lib/org";
+import { serverNow } from "@/lib/serverClock";
 import { Button, SearchInput, Segmented, Select } from "../components/controls";
 import { type Column, DataTable, type Density } from "../components/DataTable";
 import { DetailPanel } from "../components/DetailPanel";
@@ -44,7 +45,7 @@ export default function DevicesPage() {
       const live = statuses[device.device_id];
       const seen = isoMs(live?.last_seen ?? device.last_seen);
       return {
-        device, seen, app: live?.last_app ?? null, status: live?.status ?? computeStatus(null, seen, Date.now()),
+        device, seen, app: live?.last_app ?? null, status: live?.status ?? computeStatus(null, seen, serverNow()),
         department: device.department_id ? names.get(device.department_id) ?? "Unknown department" : "Unassigned",
       };
     });
@@ -62,7 +63,7 @@ export default function DevicesPage() {
   const columns = useMemo<Column<Row>[]>(() => [
     { key: "device", label: "Device", mono: true, sortValue: (r) => r.device.device_id, render: (r) => r.device.device_id },
     { key: "status", label: "Status", sortValue: (r) => STATUS_ORDER[r.status], render: (r) => <StatusTag status={r.status} /> },
-    { key: "seen", label: "Last seen", sortValue: (r) => r.seen ?? 0, render: (r) => <span title={r.seen ? dateTime(r.seen) : undefined}>{ago(r.seen)}</span> },
+    { key: "seen", label: "Last seen", sortValue: (r) => r.seen ?? 0, render: (r) => <span title={r.seen ? dateTime(r.seen) : undefined}>{ago(r.seen, serverNow())}</span> },
     { key: "user", label: "User", sortValue: (r) => r.device.username ?? "", render: (r) => r.device.username || "—" },
     { key: "department", label: "Department", muted: true, sortValue: (r) => r.department, render: (r) => r.department },
     { key: "os", label: "OS", muted: true, sortValue: (r) => r.device.os ?? "", render: (r) => r.device.os || "—" },
@@ -118,7 +119,7 @@ export default function DevicesPage() {
           tags={<StatusTag status={open.status} />}
           actions={<Button variant="outline" icon={canManage ? Settings2 : Monitor} onClick={() => setManaging(true)}>{canManage ? "Timeline and settings" : "Timeline"}</Button>}>
           <Facts items={[
-            { label: "Last seen", value: open.seen ? `${ago(open.seen)} (${dateTime(open.seen)})` : "Never" },
+            { label: "Last seen", value: open.seen ? `${ago(open.seen, serverNow())} (${dateTime(open.seen)})` : "Never" },
             { label: "Last app", value: open.app || "—" },
             { label: "Operating system", value: open.device.os || "—" },
             { label: "IP address", value: open.device.ip_address || "—", mono: true },

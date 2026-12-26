@@ -1,17 +1,19 @@
+import { serverNow } from "@/lib/serverClock";
+
 /**
  * One definition of "online" for devices, shared with the server (Live Monitoring, System Status and
  * the cleanup job that resets devices.status): the agent checked in during the last 3 minutes.
  */
 export const ONLINE_WINDOW_MS = 3 * 60 * 1000;
 
-export function isDeviceOnline(d: { last_seen?: string | null } | null | undefined, now = Date.now()): boolean {
+export function isDeviceOnline(d: { last_seen?: string | null } | null | undefined, now = serverNow()): boolean {
   if (!d?.last_seen) return false;
   const t = new Date(d.last_seen).getTime();
   // A clock a little ahead of the server still counts as online; garbage never does.
   return Number.isFinite(t) && now - t <= ONLINE_WINDOW_MS;
 }
 
-export function deviceStatusLabel(d: { last_seen?: string | null } | null | undefined, now = Date.now()): "online" | "offline" {
+export function deviceStatusLabel(d: { last_seen?: string | null } | null | undefined, now = serverNow()): "online" | "offline" {
   return isDeviceOnline(d, now) ? "online" : "offline";
 }
 
@@ -21,7 +23,7 @@ export const SILENT_AFTER_MS = 24 * 60 * 60 * 1000;
 export interface SilentAgent { device_id: string; last_seen: string | null }
 
 /** Devices with no check-in for over 24 hours, longest silence first; never or unreadable counts as silent. */
-export function silentAgents(rows: readonly { device_id: string; last_seen: string | null }[], now = Date.now()): SilentAgent[] {
+export function silentAgents(rows: readonly { device_id: string; last_seen: string | null }[], now = serverNow()): SilentAgent[] {
   const seen = (r: SilentAgent) => {
     const t = r.last_seen ? new Date(r.last_seen).getTime() : NaN;
     return Number.isFinite(t) ? t : 0;
